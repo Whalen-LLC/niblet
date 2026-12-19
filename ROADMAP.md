@@ -6,7 +6,7 @@ Milestones M0–M4. Each milestone lands through reviewed pull requests.
 
 - Rust Cargo workspace (`crates/niblet-core`, `crates/niblet-server`, `crates/niblet-mcp`).
 - Solid 2.0 frontend in `web/` (`pnpm`) with dev, build, and typecheck.
-- Root `justfile`, `Procfile.dev` (`hivemind` on `0.0.0.0`), `deploy/ansible/` skeleton, and GitHub Actions CI on `ubuntu-latest`.
+- Root `justfile`, `Procfile.dev` (`hivemind` on `127.0.0.1`), `deploy/ansible/` skeleton, and GitHub Actions CI on `ubuntu-latest`.
 
 ## M1: Smart Doc Storage Engine (Done)
 
@@ -25,6 +25,7 @@ Milestones M0–M4. Each milestone lands through reviewed pull requests.
 - Solid 2.0 workbench for browsing/creating/deleting smart docs and editing `.md`/`.mdx` files with safe JSX preview.
 - Table schema & row inspector, bounded read-only SQL console, scoped API key management, and wake-ups/events panels.
 
-## M4: Coflect Reference Example
+## M4: Coflect Reference Example (Done)
 
-- Coflect wired on top of Niblet + Grok Bot end-to-end.
+- Three Smart Doc templates in `examples/coflect/` (`blood-pressure`, `medications`, `inbox-triage`) with `SOUL.md`, `VIEW.mdx`, relational schemas, and recurring wake-ups.
+- Idempotent seed CLI (`just seed-coflect`) driving `niblet-mcp` JSON-RPC and `niblet-server` scoped HTTP end-to-end, plus CI-verified integration tests and guide (`examples/coflect/README.md`).

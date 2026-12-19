@@ -12,9 +12,11 @@ recurring wake-ups).
 - **Frontend:** a Solid 2.0 web UI for people.
 
 The reference use case is **Coflect**: a stream of text, email, and voice notes
-that an AI routes into smart docs, built on Niblet plus Grok Bot.
+that an AI routes into smart docs, built on Niblet plus Grok Bot. See
+[examples/coflect/README.md](examples/coflect/README.md) to run the demo.
 
-Status: early scaffolding (milestone M0). See [ROADMAP.md](ROADMAP.md).
+Status: milestones M0–M4 complete (storage engine, MCP server, scoped HTTP API,
+Solid 2.0 workbench, and Coflect reference example). See [ROADMAP.md](ROADMAP.md).
 
 ## Development
 
@@ -24,10 +26,11 @@ deploy recipes).
 
 ```sh
 pnpm --dir web install --frozen-lockfile
-just dev     # run backend (:8787) + frontend (:5173) via hivemind on 127.0.0.1
-just check   # lockfile guard, formatting, lint, frontend typecheck
-just test    # Rust workspace tests
-just build   # release backend + production frontend build
+just seed-coflect  # seed the Coflect reference example into ./data
+just dev           # run backend (:8787) + frontend (:5173) via hivemind on 127.0.0.1
+just check         # lockfile guard, formatting, lint, frontend typecheck
+just test          # Rust workspace tests (including Coflect end-to-end tests)
+just build         # release backend + production frontend build
 ```
 
 Local dev binds loopback (`127.0.0.1`) by default; for remote access, configure

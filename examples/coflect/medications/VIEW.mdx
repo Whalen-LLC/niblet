@@ -1,0 +1,31 @@
+# Medications
+
+> Daily medication and supplement intake log fed by Coflect notes.
+
+## Sample Summary
+
+_Static snapshot of the seeded data; run the analytics query below for live records._
+
+- **Doses logged:** 3
+- **Active items:** `Adderall`, `lisinopril`, `Vitamin D3`
+
+## Recent Doses
+
+- `2026-12-19T08:15:00Z` — **Adderall** `10mg` (source: `text`)
+- `2026-12-19T08:15:00Z` — **lisinopril** `10mg` (source: `text`)
+- `2026-12-19T18:30:00Z` — **Vitamin D3** `2000 IU` (source: `email`, with dinner)
+
+---
+
+## Analytics Query
+
+```sql
+SELECT taken_at, medication, dosage, notes
+FROM doses
+ORDER BY taken_at DESC, id DESC
+LIMIT 10
+```
+
+## Wake-Ups
+
+- `daily-med-review` (`0 21 * * *`) — Summarize daily medication adherence.

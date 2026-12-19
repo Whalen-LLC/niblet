@@ -1,0 +1,36 @@
+# Inbox Triage
+
+> Audit trail of inbound text, voice, and email datums routed into Smart Docs.
+
+## Sample Summary
+
+_Static snapshot of the seeded data; run the analytics query below for live totals._
+
+- **Total datums routed:** 4
+- **Channels seen:** `text`, `voice`, `email`
+- **Destinations:** `blood-pressure` (2), `medications` (2)
+
+## Recent Routes
+
+- `text` -> `blood-pressure` (`0.97`) — `"blood pressure 133 over 76"`
+- `voice` -> `blood-pressure` (`0.99`) — `"bp 128/82 pulse 70"`
+- `text` -> `medications` (`0.97`) — `"took Adderall 10mg and lisinopril 10mg"`
+- `email` -> `medications` (`0.93`) — `"evening vitamin D 2000 IU with dinner"`
+
+---
+
+## Analytics Query
+
+```sql
+SELECT
+  target_doc,
+  COUNT(*) AS routed_count,
+  ROUND(AVG(confidence), 2) AS avg_confidence
+FROM routes
+GROUP BY target_doc
+ORDER BY target_doc ASC
+```
+
+## Wake-Ups
+
+- `daily-triage-audit` (`0 20 * * *`) — Review low-confidence routes and unrouted datums.
