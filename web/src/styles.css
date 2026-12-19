@@ -957,6 +957,12 @@ p {
   gap: 12px;
 }
 
+.form-grid-3 {
+  display: grid;
+  grid-template-columns: 1fr 140px auto;
+  gap: 12px;
+}
+
 .scope-fieldset {
   border: none;
   margin: 0;
@@ -1063,7 +1069,12 @@ p {
 .wakeup-title-group {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
+}
+
+.wakeup-card-expanded {
+  grid-column: 1 / -1;
 }
 
 .schedule-pill {
@@ -1088,6 +1099,26 @@ p {
   color: var(--text-muted);
 }
 
+.wakeup-meta-warn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.wakeup-meta-danger {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.wakeup-error {
+  font-size: 12px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  border: 1px solid #fecaca;
+  color: var(--danger);
+  word-break: break-word;
+}
+
 .wakeup-actions {
   display: flex;
   align-items: center;
@@ -1095,6 +1126,23 @@ p {
   gap: 6px;
   padding-top: 6px;
   border-top: 1px solid var(--border);
+}
+
+.wakeup-runs {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.wakeup-runs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wakeup-run-error {
+  max-width: 280px;
+  word-break: break-word;
 }
 
 /* Data Tables */
@@ -1526,7 +1574,8 @@ p {
     grid-template-columns: 1fr;
   }
 
-  .form-grid-2 {
+  .form-grid-2,
+  .form-grid-3 {
     grid-template-columns: 1fr;
   }
 

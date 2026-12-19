@@ -1,7 +1,7 @@
 use niblet_core::{
-    ApiKeyScope, ColumnDef, Error, EventQuery, MAX_SQL_ROWS, MAX_SQL_TIMEOUT_MS, NewEvent,
-    NewWakeup, ReadSqlOptions, Row, RowFilter, RowQuery, Store, TableDef, UpdateWakeup,
-    clamp_sql_rows,
+    ApiKeyScope, ColumnDef, Error, EventQuery, MAX_LEASE_SECONDS, MAX_SQL_ROWS, MAX_SQL_TIMEOUT_MS,
+    MAX_WAKEUP_RUNS_LIMIT, NewEvent, NewWakeup, ReadSqlOptions, Row, RowFilter, RowQuery, Store,
+    TableDef, UpdateWakeup, clamp_sql_rows,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -273,35 +273,39 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool_spec(
             "create_wakeup",
-            "Create a recurring wake-up schedule for a smart doc.",
+            "Create a cron or dynamic self-scheduled wake-up for a smart doc.",
             json!({
                 "type": "object",
                 "properties": {
                     "slug": { "type": "string" },
                     "name": { "type": "string" },
-                    "schedule": { "type": "string" },
+                    "schedule_kind": { "type": "string", "enum": ["cron", "dynamic"] },
+                    "schedule": { "type": ["string", "null"] },
                     "directive_text": { "type": "string" },
                     "enabled": { "type": "boolean" },
-                    "next_run_at": { "type": "string" },
+                    "next_run_at": { "type": ["string", "null"] },
+                    "max_retries": { "type": "integer", "minimum": 0 },
                     "metadata": {}
                 },
-                "required": ["slug", "name", "schedule", "directive_text"]
+                "required": ["slug", "name", "directive_text"]
             }),
         ),
         tool_spec(
             "update_wakeup",
-            "Update an existing recurring wake-up in a smart doc.",
+            "Update an existing wake-up in a smart doc.",
             json!({
                 "type": "object",
                 "properties": {
                     "slug": { "type": "string" },
                     "id": { "type": "string" },
                     "name": { "type": "string" },
-                    "schedule": { "type": "string" },
+                    "schedule_kind": { "type": "string", "enum": ["cron", "dynamic"] },
+                    "schedule": { "type": ["string", "null"] },
                     "directive_text": { "type": "string" },
                     "enabled": { "type": "boolean" },
                     "last_run_at": { "type": ["string", "null"] },
                     "next_run_at": { "type": ["string", "null"] },
+                    "max_retries": { "type": "integer", "minimum": 0 },
                     "metadata": {}
                 },
                 "required": ["slug", "id"]
@@ -309,7 +313,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool_spec(
             "delete_wakeup",
-            "Delete a recurring wake-up from a smart doc.",
+            "Delete a wake-up from a smart doc.",
             json!({
                 "type": "object",
                 "properties": {
@@ -317,6 +321,70 @@ pub fn tool_definitions() -> Vec<Value> {
                     "id": { "type": "string" }
                 },
                 "required": ["slug", "id"]
+            }),
+        ),
+        tool_spec(
+            "list_due_wakeups",
+            "Reap expired leases and list enabled wake-ups due at or before the current server time.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "slug": { "type": "string" }
+                },
+                "required": ["slug"]
+            }),
+        ),
+        tool_spec(
+            "claim_wakeup_run",
+            "Claim a lease on a due wake-up and start a tracked run.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "slug": { "type": "string" },
+                    "wakeup_id": { "type": "string" },
+                    "lease_seconds": { "type": "integer", "minimum": 1, "maximum": MAX_LEASE_SECONDS }
+                },
+                "required": ["slug", "wakeup_id", "lease_seconds"]
+            }),
+        ),
+        tool_spec(
+            "complete_wakeup_run",
+            "Mark a running wake-up run as succeeded and set next_run_at (required for cron wake-ups; optional or null to pause dynamic wake-ups).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "slug": { "type": "string" },
+                    "run_id": { "type": "string" },
+                    "next_run_at": { "type": ["string", "null"] }
+                },
+                "required": ["slug", "run_id"]
+            }),
+        ),
+        tool_spec(
+            "fail_wakeup_run",
+            "Mark a running wake-up run as failed and schedule a retry if retries remain.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "slug": { "type": "string" },
+                    "run_id": { "type": "string" },
+                    "error": { "type": "string" },
+                    "retry_at": { "type": ["string", "null"] }
+                },
+                "required": ["slug", "run_id", "error"]
+            }),
+        ),
+        tool_spec(
+            "list_wakeup_runs",
+            "List recent run history for a wake-up ordered newest first.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "slug": { "type": "string" },
+                    "wakeup_id": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 0, "maximum": MAX_WAKEUP_RUNS_LIMIT }
+                },
+                "required": ["slug", "wakeup_id"]
             }),
         ),
         tool_spec(
@@ -392,6 +460,11 @@ pub fn call_tool(store: &Store, name: &str, args: Value) -> ToolCallOutcome {
         "create_wakeup" => handle_create_wakeup(store, args),
         "update_wakeup" => handle_update_wakeup(store, args),
         "delete_wakeup" => handle_delete_wakeup(store, args),
+        "list_due_wakeups" => handle_list_due_wakeups(store, args),
+        "claim_wakeup_run" => handle_claim_wakeup_run(store, args),
+        "complete_wakeup_run" => handle_complete_wakeup_run(store, args),
+        "fail_wakeup_run" => handle_fail_wakeup_run(store, args),
+        "list_wakeup_runs" => handle_list_wakeup_runs(store, args),
         "mint_api_key" => handle_mint_api_key(store, args),
         "list_api_keys" => handle_list_api_keys(store, args),
         "revoke_api_key" => handle_revoke_api_key(store, args),
@@ -752,6 +825,78 @@ fn handle_delete_wakeup(store: &Store, args: Value) -> Result<String, String> {
     let doc = store.open_cached(&args.slug).map_err(format_core_error)?;
     doc.delete_wakeup(&args.id).map_err(format_core_error)?;
     to_json_text(&json!({ "deleted": true }))
+}
+
+fn handle_list_due_wakeups(store: &Store, args: Value) -> Result<String, String> {
+    let args: SlugArgs = parse_args(args)?;
+    let doc = store.open_cached(&args.slug).map_err(format_core_error)?;
+    let wakeups = doc.list_due_wakeups(None).map_err(format_core_error)?;
+    to_json_text(&json!({ "wakeups": wakeups }))
+}
+
+#[derive(Deserialize)]
+struct ClaimWakeupRunArgs {
+    slug: String,
+    wakeup_id: String,
+    lease_seconds: i64,
+}
+
+fn handle_claim_wakeup_run(store: &Store, args: Value) -> Result<String, String> {
+    let args: ClaimWakeupRunArgs = parse_args(args)?;
+    let doc = store.open_cached(&args.slug).map_err(format_core_error)?;
+    let run = doc
+        .claim_wakeup_run(&args.wakeup_id, args.lease_seconds, None)
+        .map_err(format_core_error)?;
+    to_json_text(&run)
+}
+
+#[derive(Deserialize)]
+struct CompleteWakeupRunArgs {
+    slug: String,
+    run_id: String,
+    next_run_at: Option<String>,
+}
+
+fn handle_complete_wakeup_run(store: &Store, args: Value) -> Result<String, String> {
+    let args: CompleteWakeupRunArgs = parse_args(args)?;
+    let doc = store.open_cached(&args.slug).map_err(format_core_error)?;
+    let run = doc
+        .complete_wakeup_run(&args.run_id, args.next_run_at.as_deref(), None)
+        .map_err(format_core_error)?;
+    to_json_text(&run)
+}
+
+#[derive(Deserialize)]
+struct FailWakeupRunArgs {
+    slug: String,
+    run_id: String,
+    error: String,
+    retry_at: Option<String>,
+}
+
+fn handle_fail_wakeup_run(store: &Store, args: Value) -> Result<String, String> {
+    let args: FailWakeupRunArgs = parse_args(args)?;
+    let doc = store.open_cached(&args.slug).map_err(format_core_error)?;
+    let run = doc
+        .fail_wakeup_run(&args.run_id, &args.error, args.retry_at.as_deref(), None)
+        .map_err(format_core_error)?;
+    to_json_text(&run)
+}
+
+#[derive(Deserialize)]
+struct ListWakeupRunsArgs {
+    slug: String,
+    wakeup_id: String,
+    limit: Option<usize>,
+}
+
+fn handle_list_wakeup_runs(store: &Store, args: Value) -> Result<String, String> {
+    let args: ListWakeupRunsArgs = parse_args(args)?;
+    let doc = store.open_cached(&args.slug).map_err(format_core_error)?;
+    let runs = doc
+        .list_wakeup_runs(&args.wakeup_id, args.limit)
+        .map_err(format_core_error)?;
+    to_json_text(&json!({ "runs": runs }))
 }
 
 #[derive(Deserialize)]

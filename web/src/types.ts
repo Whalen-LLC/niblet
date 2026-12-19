@@ -63,33 +63,59 @@ export interface EventRecord {
   created_at: string;
 }
 
+export type ScheduleKind = "cron" | "dynamic";
+
+export type WakeupRunStatus = "running" | "succeeded" | "failed" | "missed";
+
 export interface Wakeup {
   id: string;
   name: string;
-  schedule: string;
+  schedule_kind: ScheduleKind;
+  schedule: string | null;
   directive_text: string;
   enabled: boolean;
   last_run_at: string | null;
   next_run_at: string | null;
+  max_retries: number;
+  consecutive_failures: number;
+  last_status: WakeupRunStatus | null;
+  last_error: string | null;
+  lease_until: string | null;
   metadata: unknown;
   created_at: string;
   updated_at: string;
 }
 
+export interface WakeupRun {
+  id: string;
+  wakeup_id: string;
+  scheduled_for: string | null;
+  attempt: number;
+  status: WakeupRunStatus;
+  started_at: string;
+  finished_at: string | null;
+  error: string | null;
+  next_run_at_set: string | null;
+}
+
 export interface NewWakeupInput {
   name: string;
-  schedule: string;
+  schedule_kind: ScheduleKind;
+  schedule?: string | null;
   directive_text: string;
   enabled: boolean;
   next_run_at?: string | null;
+  max_retries?: number;
 }
 
 export interface UpdateWakeupInput {
   name?: string;
-  schedule?: string;
+  schedule_kind?: ScheduleKind;
+  schedule?: string | null;
   directive_text?: string;
   enabled?: boolean;
   next_run_at?: string | null;
+  max_retries?: number;
 }
 
 export type ApiKeyScope = "read" | "write" | "sql" | "admin";

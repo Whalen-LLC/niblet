@@ -4,9 +4,9 @@ use std::os::unix::fs::symlink;
 use std::time::Duration;
 
 use niblet_core::{
-    CURRENT_SCHEMA_VERSION, ColumnDef, ColumnType, DB_FILE, Error, EventQuery, FilterOp, NewEvent,
-    NewWakeup, README_FILE, Row, RowFilter, RowQuery, SOUL_FILE, SmartDoc, Store, TableDef,
-    UpdateWakeup, VIEW_FILE, validate_identifier, validate_slug,
+    CURRENT_SCHEMA_VERSION, ColumnDef, ColumnType, DB_FILE, DEFAULT_MAX_RETRIES, Error, EventQuery,
+    FilterOp, NewEvent, NewWakeup, README_FILE, Row, RowFilter, RowQuery, SOUL_FILE, ScheduleKind,
+    SmartDoc, Store, TableDef, UpdateWakeup, VIEW_FILE, validate_identifier, validate_slug,
 };
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -240,6 +240,7 @@ fn base_schema_tables_and_custom_table_evolution() {
             "_niblet_api_keys",
             "_niblet_events",
             "_niblet_meta",
+            "_niblet_wakeup_runs",
             "_niblet_wakeups"
         ]
     );
@@ -416,24 +417,33 @@ fn wakeups_full_crud() {
     let w1 = doc
         .create_wakeup(NewWakeup {
             name: "daily-digest".to_string(),
-            schedule: "0 9 * * *".to_string(),
+            schedule_kind: ScheduleKind::Cron,
+            schedule: Some("0 9 * * *".to_string()),
             directive_text: "Summarize new events into VIEW.mdx".to_string(),
             enabled: true,
             next_run_at: Some("2026-06-02T09:00:00Z".to_string()),
+            max_retries: None,
             metadata: Some(json!({"channel": "email"})),
         })
         .unwrap();
+    assert_eq!(w1.schedule_kind, ScheduleKind::Cron);
+    assert_eq!(w1.schedule.as_deref(), Some("0 9 * * *"));
+    assert_eq!(w1.max_retries, DEFAULT_MAX_RETRIES);
+    assert_eq!(w1.next_run_at.as_deref(), Some("2026-06-02T09:00:00.000Z"));
 
     let w2 = doc
         .create_wakeup(NewWakeup {
             name: "audit".to_string(),
-            schedule: "0 0 * * 0".to_string(),
+            schedule_kind: ScheduleKind::Cron,
+            schedule: Some("0 0 * * 0".to_string()),
             directive_text: "Audit open tasks".to_string(),
             enabled: false,
             next_run_at: None,
+            max_retries: Some(5),
             metadata: None,
         })
         .unwrap();
+    assert_eq!(w2.max_retries, 5);
 
     let fetched = doc.get_wakeup(&w1.id).unwrap();
     assert_eq!(fetched, w1);
@@ -455,7 +465,10 @@ fn wakeups_full_crud() {
         )
         .unwrap();
     assert!(!updated.enabled);
-    assert_eq!(updated.last_run_at.as_deref(), Some("2026-06-02T09:00:01Z"));
+    assert_eq!(
+        updated.last_run_at.as_deref(),
+        Some("2026-06-02T09:00:01.000Z")
+    );
     assert_eq!(updated.next_run_at, None);
     assert_eq!(updated.metadata, json!({"channel": "slack"}));
 

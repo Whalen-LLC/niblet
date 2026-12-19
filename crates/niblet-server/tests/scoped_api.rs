@@ -661,3 +661,292 @@ async fn delete_doc_invalidates_cached_http_handles() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["title"], "Reborn");
 }
+
+#[tokio::test]
+async fn scoped_dynamic_wakeups_lifecycle_scopes_and_conflicts() {
+    let dir = tempdir().unwrap();
+    let store = Arc::new(Store::open(dir.path()).unwrap());
+    let doc = store.create_doc("runner", "Runner", "").unwrap();
+    let read_key = doc.mint_api_key("r", &[ApiKeyScope::Read]).unwrap();
+    let write_key = doc.mint_api_key("w", &[ApiKeyScope::Write]).unwrap();
+    let rw_key = doc
+        .mint_api_key("rw", &[ApiKeyScope::Read, ApiKeyScope::Write])
+        .unwrap();
+    drop(doc);
+
+    let app = router_with_store(store);
+    let r_tok = Some(read_key.token.as_str());
+    let w_tok = Some(write_key.token.as_str());
+    let rw_tok = Some(rw_key.token.as_str());
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/docs/runner/wakeups",
+        rw_tok,
+        Some(json!({
+            "name": "bad-dynamic",
+            "schedule_kind": "dynamic",
+            "schedule": "0 9 * * *",
+            "directive_text": "nope"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, wakeup) = send(
+        &app,
+        Method::POST,
+        "/api/v1/docs/runner/wakeups",
+        w_tok,
+        Some(json!({
+            "name": "ai-agent-loop",
+            "schedule_kind": "dynamic",
+            "directive_text": "Decide next wakeup",
+            "next_run_at": "2020-01-01T12:00:00Z",
+            "max_retries": 2
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let wakeup_id = wakeup["id"].as_str().unwrap().to_string();
+    assert_eq!(wakeup["schedule_kind"], "dynamic");
+    assert!(wakeup["schedule"].is_null());
+
+    let (status, _) = send(
+        &app,
+        Method::GET,
+        "/api/v1/docs/runner/wakeups/due",
+        rw_tok,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/docs/runner/wakeups/due",
+        r_tok,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, due) = send(
+        &app,
+        Method::POST,
+        "/api/v1/docs/runner/wakeups/due",
+        w_tok,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(due["wakeups"].as_array().unwrap().len(), 1);
+    assert_eq!(due["wakeups"][0]["id"], wakeup_id);
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/claim"),
+        r_tok,
+        Some(json!({ "lease_seconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/claim"),
+        w_tok,
+        Some(json!({ "lease_seconds": i64::MAX })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, run1) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/claim"),
+        w_tok,
+        Some(json!({ "lease_seconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let run1_id = run1["id"].as_str().unwrap().to_string();
+    assert_eq!(run1["status"], "running");
+    assert_eq!(run1["attempt"], 1);
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/claim"),
+        w_tok,
+        Some(json!({ "lease_seconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, _) = send(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/docs/runner/wakeups/{wakeup_id}"),
+        w_tok,
+        Some(json!({ "next_run_at": "2099-01-01T00:00:00Z" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeup-runs/{run1_id}/fail"),
+        r_tok,
+        Some(json!({ "error": "forbidden" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, failed) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeup-runs/{run1_id}/fail"),
+        w_tok,
+        Some(json!({
+            "error": "transient error",
+            "retry_at": "2020-01-01T12:05:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(failed["status"], "failed");
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeup-runs/{run1_id}/complete"),
+        w_tok,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, run2) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/claim"),
+        rw_tok,
+        Some(json!({ "lease_seconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let run2_id = run2["id"].as_str().unwrap().to_string();
+    assert_eq!(run2["attempt"], 2);
+
+    let (status, completed) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeup-runs/{run2_id}/complete"),
+        rw_tok,
+        Some(json!({
+            "next_run_at": "2099-01-01T09:00:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(completed["status"], "succeeded");
+    assert_eq!(completed["next_run_at_set"], "2099-01-01T09:00:00.000Z");
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/claim"),
+        w_tok,
+        Some(json!({ "lease_seconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, cron_w) = send(
+        &app,
+        Method::POST,
+        "/api/v1/docs/runner/wakeups",
+        w_tok,
+        Some(json!({
+            "name": "cron-job",
+            "schedule_kind": "cron",
+            "schedule": "0 9 * * *",
+            "directive_text": "Daily cron",
+            "next_run_at": "2020-01-01T09:00:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let cron_id = cron_w["id"].as_str().unwrap().to_string();
+
+    let (status, cron_run) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeups/{cron_id}/claim"),
+        w_tok,
+        Some(json!({ "lease_seconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let cron_run_id = cron_run["id"].as_str().unwrap().to_string();
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeup-runs/{cron_run_id}/complete"),
+        w_tok,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeup-runs/{cron_run_id}/complete"),
+        w_tok,
+        Some(json!({ "next_run_at": "2099-01-02T09:00:00Z" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = send(
+        &app,
+        Method::GET,
+        &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/runs"),
+        w_tok,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, runs) = send(
+        &app,
+        Method::GET,
+        &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/runs?limit=5"),
+        r_tok,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let list = runs["runs"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["id"], run2_id);
+    assert_eq!(list[1]["id"], run1_id);
+
+    let (status, _) = send(
+        &app,
+        Method::GET,
+        "/api/v1/docs/runner/wakeups/missing-id/runs",
+        r_tok,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

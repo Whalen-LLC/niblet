@@ -62,6 +62,12 @@ pub enum Error {
     #[error("record not found")]
     NotFound,
 
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+
+    #[error("conflict: {0}")]
+    Conflict(String),
+
     #[error("invalid API key: {0}")]
     InvalidApiKey(String),
 

@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::validate::{is_protected_table_name, validate_identifier, validate_user_table_name};
 
 pub const DB_FILE: &str = "data.sqlite";
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 const MIGRATION_V1_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS _niblet_meta (
@@ -78,6 +78,90 @@ CREATE TABLE IF NOT EXISTS _niblet_api_keys (
 
 CREATE INDEX IF NOT EXISTS idx_niblet_api_keys_prefix
     ON _niblet_api_keys (key_prefix);
+"#;
+
+const MIGRATION_V2_SQL: &str = r#"
+CREATE TABLE _niblet_wakeups_v2 (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL UNIQUE,
+    schedule_kind TEXT NOT NULL DEFAULT 'cron' CHECK (schedule_kind IN ('cron', 'dynamic')),
+    schedule TEXT,
+    directive_text TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    last_run_at TEXT,
+    next_run_at TEXT,
+    max_retries INTEGER NOT NULL DEFAULT 3 CHECK (max_retries >= 0),
+    consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+    last_status TEXT CHECK (last_status IN ('running', 'succeeded', 'failed', 'missed')),
+    last_error TEXT,
+    lease_until TEXT,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    CHECK (
+        (schedule_kind = 'cron' AND schedule IS NOT NULL)
+        OR (schedule_kind = 'dynamic' AND schedule IS NULL)
+    )
+);
+
+INSERT INTO _niblet_wakeups_v2 (
+    id,
+    name,
+    schedule_kind,
+    schedule,
+    directive_text,
+    enabled,
+    last_run_at,
+    next_run_at,
+    max_retries,
+    consecutive_failures,
+    last_status,
+    last_error,
+    lease_until,
+    metadata_json,
+    created_at,
+    updated_at
+)
+SELECT
+    id,
+    name,
+    'cron',
+    schedule,
+    directive_text,
+    enabled,
+    last_run_at,
+    next_run_at,
+    3,
+    0,
+    NULL,
+    NULL,
+    NULL,
+    metadata_json,
+    created_at,
+    updated_at
+FROM _niblet_wakeups;
+
+DROP TABLE _niblet_wakeups;
+ALTER TABLE _niblet_wakeups_v2 RENAME TO _niblet_wakeups;
+
+CREATE TABLE IF NOT EXISTS _niblet_wakeup_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    wakeup_id TEXT NOT NULL REFERENCES _niblet_wakeups(id) ON DELETE CASCADE,
+    scheduled_for TEXT,
+    attempt INTEGER NOT NULL CHECK (attempt >= 1),
+    status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'missed')),
+    started_at TEXT NOT NULL,
+    finished_at TEXT,
+    error TEXT,
+    next_run_at_set TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_niblet_wakeup_runs_wakeup_started
+    ON _niblet_wakeup_runs (wakeup_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_niblet_wakeup_runs_status_started
+    ON _niblet_wakeup_runs (status, started_at);
+
+UPDATE _niblet_meta SET schema_version = 2;
 "#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,7 +298,12 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<u32> {
 
     if current < 1 {
         tx.execute_batch(MIGRATION_V1_SQL)?;
-        tx.pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION)?;
+        tx.pragma_update(None, "user_version", 1u32)?;
+    }
+
+    if current < 2 {
+        tx.execute_batch(MIGRATION_V2_SQL)?;
+        tx.pragma_update(None, "user_version", 2u32)?;
     }
 
     tx.commit()?;

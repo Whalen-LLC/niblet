@@ -7,6 +7,10 @@ recurring wake-ups).
 
 - **MCP for AI:** an AI agent fashions smart docs and defines their structure
   through Niblet's MCP server.
+- **Dynamic wake-ups & retries:** wake-ups support both fixed `cron` schedules
+  and `dynamic` self-scheduling (where the AI sets `next_run_at` on each
+  completion), with lease claiming, missed-run reaping, retry budgets, and run
+  history in `_niblet_wakeup_runs`.
 - **Per-doc API keys:** keys can be minted for a single smart doc, granting
   CRUD operations and read-only SQL over its relational tables.
 - **Frontend:** a Solid 2.0 web UI for people.
