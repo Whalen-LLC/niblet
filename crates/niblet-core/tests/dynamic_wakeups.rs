@@ -885,3 +885,89 @@ fn update_wakeup_rejects_schedule_mutations_during_active_lease() {
         Some("2099-01-01T09:00:00.000Z")
     );
 }
+
+#[test]
+fn update_wakeup_allows_unchanged_schedule_fields_during_active_lease() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let doc = store
+        .create_doc("lease-noop-schedule", "Lease No-op Schedule", "")
+        .unwrap();
+
+    let w = doc
+        .create_wakeup(NewWakeup {
+            name: "leased-edit".to_string(),
+            schedule_kind: ScheduleKind::Dynamic,
+            schedule: None,
+            directive_text: "Original".to_string(),
+            enabled: true,
+            next_run_at: Some("2020-01-01T00:00:00Z".to_string()),
+            max_retries: None,
+            metadata: None,
+        })
+        .unwrap();
+
+    let _run = doc.claim_wakeup_run(&w.id, 300, None).unwrap();
+
+    let updated = doc
+        .update_wakeup(
+            &w.id,
+            UpdateWakeup {
+                schedule_kind: Some(ScheduleKind::Dynamic),
+                directive_text: Some("Edited via UI".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.directive_text, "Edited via UI");
+    assert_eq!(updated.schedule_kind, ScheduleKind::Dynamic);
+
+    let updated_full = doc
+        .update_wakeup(
+            &w.id,
+            UpdateWakeup {
+                schedule_kind: Some(ScheduleKind::Dynamic),
+                next_run_at: Some(Some("2020-01-01T00:00:00Z".to_string())),
+                directive_text: Some("Edited via full PATCH".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated_full.directive_text, "Edited via full PATCH");
+    assert_eq!(
+        updated_full.next_run_at.as_deref(),
+        Some("2020-01-01T00:00:00.000Z")
+    );
+
+    assert!(matches!(
+        doc.update_wakeup(
+            &w.id,
+            UpdateWakeup {
+                schedule_kind: Some(ScheduleKind::Cron),
+                schedule: Some(Some("0 9 * * *".to_string())),
+                ..Default::default()
+            }
+        ),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        doc.update_wakeup(
+            &w.id,
+            UpdateWakeup {
+                next_run_at: Some(Some("2099-01-01T00:00:00Z".to_string())),
+                ..Default::default()
+            }
+        ),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        doc.update_wakeup(
+            &w.id,
+            UpdateWakeup {
+                next_run_at: Some(None),
+                ..Default::default()
+            }
+        ),
+        Err(Error::Conflict(_))
+    ));
+}

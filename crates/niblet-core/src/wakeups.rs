@@ -350,11 +350,23 @@ pub(crate) fn update_wakeup(
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut current = get_wakeup(&tx, id)?;
 
+    let normalized_next_run_at = match patch.next_run_at {
+        Some(Some(ts)) => Some(Some(normalize_timestamp(&ts, "next_run_at")?)),
+        Some(None) => Some(None),
+        None => None,
+    };
+
     let lease_active = current
         .lease_until
         .as_deref()
         .is_some_and(|lease| is_after(lease, now_dt, &now_str));
-    if lease_active && (patch.next_run_at.is_some() || patch.schedule_kind.is_some()) {
+    let schedule_kind_changed = patch
+        .schedule_kind
+        .is_some_and(|kind| kind != current.schedule_kind);
+    let next_run_at_changed = normalized_next_run_at
+        .as_ref()
+        .is_some_and(|next| next != &current.next_run_at);
+    if lease_active && (schedule_kind_changed || next_run_at_changed) {
         return Err(Error::Conflict(format!(
             "cannot modify next_run_at or schedule_kind while wakeup '{}' has an active lease",
             current.name
@@ -400,16 +412,13 @@ pub(crate) fn update_wakeup(
             None => None,
         };
     }
-    if let Some(next_run_at) = patch.next_run_at {
-        match next_run_at {
-            Some(ts) => {
-                current.next_run_at = Some(normalize_timestamp(&ts, "next_run_at")?);
-                current.consecutive_failures = 0;
-            }
-            None => {
-                current.next_run_at = None;
-            }
+    if let Some(next_run_at) = normalized_next_run_at
+        && next_run_at_changed
+    {
+        if next_run_at.is_some() {
+            current.consecutive_failures = 0;
         }
+        current.next_run_at = next_run_at;
     }
     if let Some(max_retries) = patch.max_retries {
         current.max_retries = validate_max_retries(max_retries)?;
