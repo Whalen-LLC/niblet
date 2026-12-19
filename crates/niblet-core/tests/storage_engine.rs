@@ -1,9 +1,10 @@
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::symlink;
+use std::time::Duration;
 
 use niblet_core::{
-    CURRENT_SCHEMA_VERSION, ColumnDef, ColumnType, Error, EventQuery, FilterOp, NewEvent,
+    CURRENT_SCHEMA_VERSION, ColumnDef, ColumnType, DB_FILE, Error, EventQuery, FilterOp, NewEvent,
     NewWakeup, README_FILE, Row, RowFilter, RowQuery, SOUL_FILE, SmartDoc, Store, TableDef,
     UpdateWakeup, VIEW_FILE, validate_identifier, validate_slug,
 };
@@ -736,4 +737,88 @@ fn schema_edge_cases_and_json_serialization() {
     assert!(meta_json.contains("\"slug\":\"edge\""));
     let tables_json = serde_json::to_string(&doc.list_tables(true).unwrap()).unwrap();
     assert!(tables_json.contains("\"_niblet_wakeups\""));
+
+    for reserved in ["rowid", "oid", "_rowid_"] {
+        assert!(matches!(
+            doc.create_table(&TableDef {
+                name: "bad_cols".to_string(),
+                columns: vec![ColumnDef::new(reserved, ColumnType::Integer)],
+            }),
+            Err(Error::InvalidSchema(_))
+        ));
+        assert!(matches!(
+            doc.add_column("group", &ColumnDef::new(reserved, ColumnType::Integer)),
+            Err(Error::InvalidSchema(_))
+        ));
+    }
+}
+
+#[test]
+fn read_sql_blocks_api_keys_and_enforces_resource_bounds() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let doc = store.create_doc("guarded", "Guarded", "Hardening").unwrap();
+
+    for sql in [
+        "SELECT * FROM _niblet_api_keys",
+        "SELECT key_hash FROM _NIBLET_API_KEYS",
+        "SELECT COUNT(*) FROM _niblet_api_keys",
+    ] {
+        assert!(
+            matches!(doc.read_sql(sql, None), Err(Error::ReadOnlyViolation(_))),
+            "expected read_sql to reject {sql}"
+        );
+    }
+
+    assert!(matches!(
+        doc.read_sql("SELECT zeroblob(500000000)", None),
+        Err(Error::InvalidQuery(_))
+    ));
+
+    let oversized_sql = format!("SELECT '{}'", "a".repeat(120_000));
+    assert!(matches!(
+        doc.read_sql(&oversized_sql, None),
+        Err(Error::InvalidQuery(_))
+    ));
+
+    let deep_expr = format!("SELECT 1{}", " + 1".repeat(150));
+    assert!(doc.read_sql(&deep_expr, None).is_err());
+
+    let infinite_cte = "WITH RECURSIVE inf(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM inf) SELECT COUNT(*) FROM inf";
+    assert!(matches!(
+        doc.read_sql_with_timeout(infinite_cte, None, Duration::from_millis(50)),
+        Err(Error::QueryTimeout)
+    ));
+}
+
+#[test]
+fn list_docs_skips_corrupt_incomplete_and_mismatched_dirs() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+
+    let valid = store
+        .create_doc("valid-doc", "Valid Doc", "Healthy")
+        .unwrap();
+    let valid_db = valid.db_path().to_path_buf();
+    drop(valid);
+
+    let corrupt_dir = store.root().join("corrupt-doc");
+    fs::create_dir(&corrupt_dir).unwrap();
+    fs::write(corrupt_dir.join(DB_FILE), b"not a sqlite database").unwrap();
+
+    let incomplete_dir = store.root().join("incomplete-doc");
+    fs::create_dir(&incomplete_dir).unwrap();
+    fs::write(incomplete_dir.join(DB_FILE), b"").unwrap();
+
+    let mismatched_dir = store.root().join("mismatched-doc");
+    fs::create_dir(&mismatched_dir).unwrap();
+    fs::copy(&valid_db, mismatched_dir.join(DB_FILE)).unwrap();
+
+    let stray_dir = store.root().join("stray-dir");
+    fs::create_dir(&stray_dir).unwrap();
+    fs::write(stray_dir.join("README.md"), "stray").unwrap();
+
+    let docs = store.list_docs().unwrap();
+    let slugs: Vec<&str> = docs.iter().map(|d| d.slug.as_str()).collect();
+    assert_eq!(slugs, vec!["valid-doc"]);
 }

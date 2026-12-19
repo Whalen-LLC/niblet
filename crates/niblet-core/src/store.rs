@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -131,8 +132,12 @@ impl Store {
             if !db_path.is_file() {
                 continue;
             }
-            let doc = self.open_doc(&name)?;
-            summaries.push(doc.metadata()?);
+            let Ok(doc) = self.open_doc(&name) else {
+                continue;
+            };
+            if let Ok(summary) = doc.metadata() {
+                summaries.push(summary);
+            }
         }
 
         summaries.sort_by(|a, b| a.slug.cmp(&b.slug));
@@ -338,6 +343,15 @@ impl SmartDoc {
 
     pub fn read_sql(&self, sql: &str, max_rows: Option<usize>) -> Result<QueryResult> {
         query::read_sql(&self.db_path, sql, max_rows)
+    }
+
+    pub fn read_sql_with_timeout(
+        &self,
+        sql: &str,
+        max_rows: Option<usize>,
+        timeout: Duration,
+    ) -> Result<QueryResult> {
+        query::read_sql_with_timeout(&self.db_path, sql, max_rows, timeout)
     }
 }
 

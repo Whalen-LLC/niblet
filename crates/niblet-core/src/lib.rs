@@ -10,7 +10,7 @@ pub mod wakeups;
 
 pub use error::{Error, Result};
 pub use events::{Event, EventQuery, NewEvent};
-pub use query::{DEFAULT_MAX_ROWS, QueryResult};
+pub use query::{DEFAULT_MAX_ROWS, DEFAULT_QUERY_TIMEOUT, QueryResult};
 pub use rows::{FilterOp, Row, RowFilter, RowQuery};
 pub use schema::{
     CURRENT_SCHEMA_VERSION, ColumnDef, ColumnInfo, ColumnType, DB_FILE, TableDef, TableInfo,

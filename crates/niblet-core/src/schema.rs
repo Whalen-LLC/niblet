@@ -182,9 +182,9 @@ pub(crate) fn open_rw_connection(db_path: &Path) -> Result<Connection> {
     )?;
 
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;\n\
-         PRAGMA foreign_keys = ON;\n\
-         PRAGMA busy_timeout = 5000;",
+        "PRAGMA busy_timeout = 5000;\n\
+         PRAGMA journal_mode = WAL;\n\
+         PRAGMA foreign_keys = ON;",
     )?;
 
     migrate(&mut conn)?;
@@ -285,6 +285,18 @@ pub(crate) fn list_tables(conn: &Connection, include_internal: bool) -> Result<V
     Ok(tables)
 }
 
+fn validate_column_name(name: &str) -> Result<()> {
+    if matches!(
+        name.to_ascii_lowercase().as_str(),
+        "rowid" | "oid" | "_rowid_"
+    ) {
+        return Err(Error::InvalidSchema(format!(
+            "column name '{name}' is reserved"
+        )));
+    }
+    validate_identifier(name)
+}
+
 pub(crate) fn create_table(conn: &Connection, def: &TableDef) -> Result<()> {
     validate_user_table_name(&def.name)?;
     if def.columns.is_empty() {
@@ -299,7 +311,7 @@ pub(crate) fn create_table(conn: &Connection, def: &TableDef) -> Result<()> {
     let mut seen = HashSet::with_capacity(def.columns.len());
     let mut pk_cols = Vec::new();
     for col in &def.columns {
-        validate_identifier(&col.name)?;
+        validate_column_name(&col.name)?;
         if !seen.insert(col.name.as_str()) {
             return Err(Error::InvalidSchema(format!(
                 "duplicate column '{}'",
@@ -332,7 +344,7 @@ pub(crate) fn create_table(conn: &Connection, def: &TableDef) -> Result<()> {
 
 pub(crate) fn add_column(conn: &Connection, table: &str, col: &ColumnDef) -> Result<()> {
     validate_user_table_name(table)?;
-    validate_identifier(&col.name)?;
+    validate_column_name(&col.name)?;
 
     if !table_exists(conn, table)? {
         return Err(Error::TableNotFound(table.to_string()));

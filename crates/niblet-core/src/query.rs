@@ -1,8 +1,10 @@
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rusqlite::{
     Connection, ErrorCode, OpenFlags,
     hooks::{AuthAction, AuthContext, Authorization},
+    limits::Limit,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,6 +13,12 @@ use crate::error::{Error, Result};
 use crate::rows::sql_ref_to_json;
 
 pub const DEFAULT_MAX_ROWS: usize = 1000;
+pub const DEFAULT_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+const MAX_VALUE_LENGTH: i32 = 16 * 1024 * 1024;
+const MAX_SQL_LENGTH: i32 = 100_000;
+const MAX_EXPR_DEPTH: i32 = 100;
+const PROGRESS_HANDLER_STEPS: i32 = 10_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueryResult {
@@ -20,6 +28,15 @@ pub struct QueryResult {
 }
 
 pub(crate) fn read_sql(db_path: &Path, sql: &str, max_rows: Option<usize>) -> Result<QueryResult> {
+    read_sql_with_timeout(db_path, sql, max_rows, DEFAULT_QUERY_TIMEOUT)
+}
+
+pub(crate) fn read_sql_with_timeout(
+    db_path: &Path,
+    sql: &str,
+    max_rows: Option<usize>,
+    timeout: Duration,
+) -> Result<QueryResult> {
     if sql.trim().is_empty() {
         return Err(Error::InvalidQuery(
             "SQL statement must not be empty".to_string(),
@@ -32,11 +49,20 @@ pub(crate) fn read_sql(db_path: &Path, sql: &str, max_rows: Option<usize>) -> Re
     )?;
 
     conn.execute_batch(
-        "PRAGMA query_only = ON;\n\
-         PRAGMA busy_timeout = 5000;",
+        "PRAGMA busy_timeout = 5000;\n\
+         PRAGMA query_only = ON;",
     )?;
 
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE_LENGTH)?;
+    conn.set_limit(Limit::SQLITE_LIMIT_SQL_LENGTH, MAX_SQL_LENGTH)?;
+    conn.set_limit(Limit::SQLITE_LIMIT_EXPR_DEPTH, MAX_EXPR_DEPTH)?;
+
     conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read { table_name, .. }
+            if table_name.eq_ignore_ascii_case("_niblet_api_keys") =>
+        {
+            Authorization::Deny
+        }
         AuthAction::Select | AuthAction::Read { .. } | AuthAction::Recursive => {
             Authorization::Allow
         }
@@ -47,6 +73,12 @@ pub(crate) fn read_sql(db_path: &Path, sql: &str, max_rows: Option<usize>) -> Re
         }
         _ => Authorization::Deny,
     }))?;
+
+    let start = Instant::now();
+    conn.progress_handler(
+        PROGRESS_HANDLER_STEPS,
+        Some(move || start.elapsed() >= timeout),
+    )?;
 
     let mut stmt = conn.prepare(sql).map_err(map_read_sql_error)?;
     if !stmt.readonly() {
@@ -89,6 +121,16 @@ fn map_read_sql_error(err: rusqlite::Error) -> Error {
         rusqlite::Error::MultipleStatement => Error::MultiStatementSql,
         rusqlite::Error::Empty => {
             Error::InvalidQuery("SQL statement must not be empty".to_string())
+        }
+        rusqlite::Error::SqliteFailure(sqlite_err, _)
+            if sqlite_err.code == ErrorCode::OperationInterrupted =>
+        {
+            Error::QueryTimeout
+        }
+        rusqlite::Error::SqliteFailure(sqlite_err, msg) if sqlite_err.code == ErrorCode::TooBig => {
+            Error::InvalidQuery(
+                msg.unwrap_or_else(|| "SQL statement or value exceeds size limit".to_string()),
+            )
         }
         rusqlite::Error::SqliteFailure(sqlite_err, msg)
             if matches!(

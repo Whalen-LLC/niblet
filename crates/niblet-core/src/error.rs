@@ -50,6 +50,9 @@ pub enum Error {
     #[error("read-only SQL violation: {0}")]
     ReadOnlyViolation(String),
 
+    #[error("SQL query timed out")]
+    QueryTimeout,
+
     #[error("record not found")]
     NotFound,
 
