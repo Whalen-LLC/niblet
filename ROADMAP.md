@@ -1,34 +1,30 @@
-# Niblet roadmap
+# Niblet Roadmap
 
 Milestones M0–M4. Each milestone lands through reviewed pull requests.
 
-## M0 — Scaffold
+## M0: Repo & Toolchain Scaffold
 
 - Rust Cargo workspace (`crates/niblet-core`, `crates/niblet-server`, `crates/niblet-mcp`).
-- Solid 2.0 frontend in `web/` (pnpm) with dev, build, and typecheck.
-- Root `justfile` (`dev`, `check`, `test`, `build`, `release`, `deploy-test`, `deploy-prod`).
-- `Procfile.dev` for hivemind, services bound to `0.0.0.0`.
-- `deploy/ansible/` skeleton using full Tailscale MagicDNS hostnames.
-- CI on the self-hosted `ci-mac` runner running `just check` and `just test`.
-- `AGENTS.md` with architecture and workflow conventions.
+- Solid 2.0 frontend in `web/` (`pnpm`) with dev, build, and typecheck.
+- Root `justfile`, `Procfile.dev` (`hivemind` on `0.0.0.0`), `deploy/ansible/` skeleton, and GitHub Actions CI on `ubuntu-latest`.
 
-## M1 — Smart doc storage
+## M1: Smart Doc Storage Engine
 
-- Smart doc on disk: predefined Markdown / `.mdx` files plus a per-doc SQLite
-  database with a basic predefined schema (including recurring wake-ups).
-- Create, list, open, and delete smart docs.
+- Predefined Markdown / `.mdx` files plus a per-doc SQLite database.
+- Base tables for events, metadata, and recurring wake-ups.
+- Schema migration and definition layer.
 
-## M2 — MCP server
+## M2: MCP Server + Scoped API Keys
 
-- MCP tools for an AI to create smart docs, define or alter their structure,
-  and read and write their content and tables.
+- MCP tools to create and fashion smart docs, define relational tables, edit `.mdx` files, and mint or revoke per-doc API keys.
+- Scoped HTTP API for CRUD operations and read-only SQL.
 
-## M3 — Per-doc API keys and HTTP API
+## M3: Solid 2.0 User Frontend
 
-- Mint, list, and revoke API keys scoped to one smart doc.
-- CRUD operations and read-only SQL over that doc's relational tables.
+- Browse smart docs and read or edit `.mdx` files.
+- Inspect SQLite tables and run read-only SQL.
+- Manage API keys and view recurring wake-ups.
 
-## M4 — Frontend and Coflect reference
+## M4: Coflect Reference Example
 
-- Solid 2.0 UI to browse smart docs, view content, and manage keys.
-- Coflect built on Niblet plus Grok Bot as the reference example.
+- Coflect wired on top of Niblet + Grok Bot end-to-end.

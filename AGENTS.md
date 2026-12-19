@@ -19,7 +19,7 @@ Niblet is an open-source store for **smart docs**.
 
 ## Repository layout
 
-- `Cargo.toml` — Rust Cargo workspace (`AGPL-3.0`).
+- `Cargo.toml` — Rust Cargo workspace (`AGPL-3.0-only`).
 - `crates/niblet-core` — shared core domain library.
 - `crates/niblet-server` — HTTP server binary (`NIBLET_BIND`, default `0.0.0.0:8787`, `/healthz`).
 - `crates/niblet-mcp` — MCP server crate (placeholder in M0, implemented in M2).
@@ -27,7 +27,7 @@ Niblet is an open-source store for **smart docs**.
 - `justfile` — single command surface (`dev`, `check`, `test`, `build`, `release`, `deploy-test`, `deploy-prod`).
 - `Procfile.dev` — `hivemind` dev processes bound to `0.0.0.0` (backend `:8787`, web `:5173`).
 - `deploy/ansible/` — Ansible deployment playbook and `inventory.example.yml`.
-- `.github/workflows/ci.yml` — CI workflow on the self-hosted `ci-mac` runner.
+- `.github/workflows/ci.yml` — CI workflow on GitHub-hosted `ubuntu-latest` (self-hosted `ci-mac` optional later).
 
 ## Workflow and control-agent conventions
 
@@ -43,7 +43,7 @@ Niblet is an open-source store for **smart docs**.
   Tailscale MagicDNS hostnames (e.g. `pylon.tail9cb9ed.ts.net`,
   `niblet-prod.tail9cb9ed.ts.net`), never bare short hostnames. `deploy-prod`
   requires an explicit git release tag.
-- **CI:** runs on `[self-hosted, ci-mac]` executing `just check` and `just test`.
+- **CI:** currently runs on GitHub-hosted `ubuntu-latest` executing `just check` and `just test`; a self-hosted `ci-mac` runner is optional later.
 
 ## Code style and review rules
 

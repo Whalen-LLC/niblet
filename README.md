@@ -26,7 +26,7 @@ deploy recipes).
 pnpm --dir web install --frozen-lockfile
 just dev     # run backend (:8787) + frontend (:5173) via hivemind on 0.0.0.0
 just check   # lockfile guard, formatting, lint, frontend typecheck
-just test    # Rust + frontend tests
+just test    # Rust workspace tests
 just build   # release backend + production frontend build
 ```
 

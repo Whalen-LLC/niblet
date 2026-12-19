@@ -1,5 +1,4 @@
-_sdk := "/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk"
-export SDKROOT := if os() == "macos" { if path_exists(_sdk) == "true" { _sdk } else { env_var_or_default("SDKROOT", "") } } else { env_var_or_default("SDKROOT", "") }
+export SDKROOT := if os() == "macos" { if env("SDKROOT", "") != "" { env("SDKROOT") } else { shell('p="$(xcrun --show-sdk-path 2>/dev/null || true)"; d="${p%/*}/MacOSX.sdk"; [ -n "$p" ] && [ -d "$d" ] && printf "%s" "$d" || printf "%s" "$p"') } } else { env("SDKROOT", "") }
 export PATH := "/opt/homebrew/opt/rustup/bin:" + env_var("HOME") + "/.cargo/bin:/opt/homebrew/bin:" + env_var("PATH")
 
 default:
@@ -17,7 +16,7 @@ check:
     cargo clippy --workspace --all-targets -- -D warnings
     pnpm --dir web run typecheck
 
-# Run Rust and frontend tests
+# Run Rust workspace tests
 test:
     cargo test --workspace
 
@@ -41,6 +40,13 @@ release version:
     branch="$(git rev-parse --abbrev-ref HEAD)"
     if [ "$branch" != "main" ]; then
       echo "error: release must run on main (current branch: $branch)" >&2
+      exit 1
+    fi
+    git fetch origin
+    local_sha="$(git rev-parse refs/heads/main)"
+    remote_sha="$(git rev-parse refs/remotes/origin/main)"
+    if [ "$local_sha" != "$remote_sha" ]; then
+      echo "error: local main ($local_sha) does not match origin/main ($remote_sha)" >&2
       exit 1
     fi
     if git rev-parse -q --verify "refs/tags/{{version}}" >/dev/null; then
