@@ -410,6 +410,8 @@ mod tests {
             "SQLITE_SCHEMA",
             "_niblet_meta",
             "_niblet_events",
+            "_niblet_wakeups",
+            "_niblet_wakeup_runs",
             "contacts",
         ] {
             assert!(

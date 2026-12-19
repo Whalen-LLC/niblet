@@ -13,6 +13,7 @@ import type {
   TableInfo,
   UpdateWakeupInput,
   Wakeup,
+  WakeupRun,
   WriteFileResponse,
 } from "./types";
 
@@ -309,6 +310,26 @@ export function deleteWakeup(
     token,
     { method: "DELETE" },
   );
+}
+
+export async function listWakeupRuns(
+  token: string | null,
+  slug: string,
+  wakeupId: string,
+  options: { limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<WakeupRun[]> {
+  const qs = new URLSearchParams();
+  if (options.limit !== undefined) {
+    qs.set("limit", String(options.limit));
+  }
+  const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
+  const data = await request<{ runs: WakeupRun[] }>(
+    `/api/v1/admin/docs/${encodeURIComponent(slug)}/wakeups/${encodeURIComponent(wakeupId)}/runs${suffix}`,
+    token,
+    { signal },
+  );
+  return data.runs;
 }
 
 export async function listApiKeys(

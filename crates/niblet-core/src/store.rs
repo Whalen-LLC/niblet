@@ -25,7 +25,7 @@ use crate::templates::{
     README_FILE, SOUL_FILE, VIEW_FILE, render_readme, render_soul, render_view,
 };
 use crate::validate::{resolve_read_path, resolve_write_path, validate_slug};
-use crate::wakeups::{self, NewWakeup, UpdateWakeup, Wakeup};
+use crate::wakeups::{self, NewWakeup, UpdateWakeup, Wakeup, WakeupRun};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocSummary {
@@ -392,13 +392,58 @@ impl SmartDoc {
     }
 
     pub fn update_wakeup(&self, id: &str, patch: UpdateWakeup) -> Result<Wakeup> {
-        let conn = self.lock_conn();
-        wakeups::update_wakeup(&conn, id, patch)
+        let mut conn = self.lock_conn();
+        wakeups::update_wakeup(&mut conn, id, patch)
     }
 
     pub fn delete_wakeup(&self, id: &str) -> Result<()> {
         let conn = self.lock_conn();
         wakeups::delete_wakeup(&conn, id)
+    }
+
+    pub fn list_due_wakeups(&self, now: Option<&str>) -> Result<Vec<Wakeup>> {
+        let mut conn = self.lock_conn();
+        wakeups::list_due_wakeups(&mut conn, now)
+    }
+
+    pub fn claim_wakeup_run(
+        &self,
+        wakeup_id: &str,
+        lease_seconds: i64,
+        now: Option<&str>,
+    ) -> Result<WakeupRun> {
+        let mut conn = self.lock_conn();
+        wakeups::claim_wakeup_run(&mut conn, wakeup_id, lease_seconds, now)
+    }
+
+    pub fn complete_wakeup_run(
+        &self,
+        run_id: &str,
+        next_run_at: Option<&str>,
+        now: Option<&str>,
+    ) -> Result<WakeupRun> {
+        let mut conn = self.lock_conn();
+        wakeups::complete_wakeup_run(&mut conn, run_id, next_run_at, now)
+    }
+
+    pub fn fail_wakeup_run(
+        &self,
+        run_id: &str,
+        error: &str,
+        retry_at: Option<&str>,
+        now: Option<&str>,
+    ) -> Result<WakeupRun> {
+        let mut conn = self.lock_conn();
+        wakeups::fail_wakeup_run(&mut conn, run_id, error, retry_at, now)
+    }
+
+    pub fn list_wakeup_runs(
+        &self,
+        wakeup_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<WakeupRun>> {
+        let conn = self.lock_conn();
+        wakeups::list_wakeup_runs(&conn, wakeup_id, limit)
     }
 
     pub fn insert_row(&self, table: &str, values: &Row) -> Result<Row> {

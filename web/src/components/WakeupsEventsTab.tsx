@@ -4,11 +4,39 @@ import {
   createWakeup,
   deleteWakeup,
   listEvents,
+  listWakeupRuns,
   listWakeups,
   updateWakeup,
 } from "../api";
-import type { EventRecord, Wakeup } from "../types";
+import type {
+  EventRecord,
+  ScheduleKind,
+  UpdateWakeupInput,
+  Wakeup,
+  WakeupRun,
+  WakeupRunStatus,
+} from "../types";
 import { formatJsonPretty, formatTimestamp } from "../utils";
+
+interface RunHistoryState {
+  runs: WakeupRun[];
+  loading: boolean;
+  error: string | null;
+  loaded: boolean;
+}
+
+function statusBadgeClass(status: WakeupRunStatus): string {
+  switch (status) {
+    case "running":
+      return "badge-accent";
+    case "succeeded":
+      return "badge-ok";
+    case "failed":
+      return "badge-danger";
+    case "missed":
+      return "badge-warn";
+  }
+}
 
 export function WakeupsEventsTab(props: {
   slug: string;
@@ -25,16 +53,22 @@ export function WakeupsEventsTab(props: {
 
   const [formMode, setFormMode] = createSignal<"closed" | "create" | "edit">("closed");
   const [editingId, setEditingId] = createSignal<string | null>(null);
+  const [editingInitialNextRun, setEditingInitialNextRun] = createSignal("");
   const [name, setName] = createSignal("");
+  const [scheduleKind, setScheduleKind] = createSignal<ScheduleKind>("cron");
   const [schedule, setSchedule] = createSignal("");
   const [directiveText, setDirectiveText] = createSignal("");
   const [nextRunAt, setNextRunAt] = createSignal("");
+  const [maxRetries, setMaxRetries] = createSignal("3");
   const [enabled, setEnabled] = createSignal(true);
   const [submittingWakeup, setSubmittingWakeup] = createSignal(false);
 
   const [togglingId, setTogglingId] = createSignal<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | null>(null);
   const [deletingId, setDeletingId] = createSignal<string | null>(null);
+
+  const [expandedRuns, setExpandedRuns] = createSignal<Record<string, boolean>>({});
+  const [runHistory, setRunHistory] = createSignal<Record<string, RunHistoryState>>({});
 
   const [events, setEvents] = createSignal<EventRecord[]>([]);
   const [eventsLimit, setEventsLimit] = createSignal(50);
@@ -55,7 +89,10 @@ export function WakeupsEventsTab(props: {
     () => {
       setFormMode("closed");
       setEditingId(null);
+      setEditingInitialNextRun("");
       setConfirmDeleteId(null);
+      setExpandedRuns({});
+      setRunHistory({});
     },
   );
 
@@ -120,12 +157,64 @@ export function WakeupsEventsTab(props: {
     },
   );
 
+  const loadRunsForWakeup = async (wakeupId: string) => {
+    const activeSlug = slug();
+    const activeToken = token();
+    setRunHistory((prev) => ({
+      ...prev,
+      [wakeupId]: {
+        runs: prev[wakeupId]?.runs ?? [],
+        loading: true,
+        error: null,
+        loaded: prev[wakeupId]?.loaded ?? false,
+      },
+    }));
+
+    try {
+      const runs = await listWakeupRuns(activeToken, activeSlug, wakeupId, { limit: 25 });
+      if (slug() !== activeSlug || token() !== activeToken) {
+        return;
+      }
+      setRunHistory((prev) => ({
+        ...prev,
+        [wakeupId]: { runs, loading: false, error: null, loaded: true },
+      }));
+    } catch (err) {
+      if (slug() !== activeSlug || token() !== activeToken) {
+        return;
+      }
+      if (!handleUnauthorized(err)) {
+        setRunHistory((prev) => ({
+          ...prev,
+          [wakeupId]: {
+            runs: prev[wakeupId]?.runs ?? [],
+            loading: false,
+            error: err instanceof Error ? err.message : "Failed to load run history",
+            loaded: true,
+          },
+        }));
+      }
+    }
+  };
+
+  const toggleRunHistory = (wakeupId: string) => {
+    const isExpanded = Boolean(expandedRuns()[wakeupId]);
+    const nextExpanded = !isExpanded;
+    setExpandedRuns((prev) => ({ ...prev, [wakeupId]: nextExpanded }));
+    if (nextExpanded && !runHistory()[wakeupId]?.loaded && !runHistory()[wakeupId]?.loading) {
+      void loadRunsForWakeup(wakeupId);
+    }
+  };
+
   const openCreateForm = () => {
     setEditingId(null);
+    setEditingInitialNextRun("");
     setName("");
+    setScheduleKind("cron");
     setSchedule("0 9 * * *");
     setDirectiveText("");
     setNextRunAt("");
+    setMaxRetries("3");
     setEnabled(true);
     setWakeupError(null);
     setFormMode("create");
@@ -133,10 +222,13 @@ export function WakeupsEventsTab(props: {
 
   const openEditForm = (wakeup: Wakeup) => {
     setEditingId(wakeup.id);
+    setEditingInitialNextRun(wakeup.next_run_at ?? "");
     setName(wakeup.name);
-    setSchedule(wakeup.schedule);
+    setScheduleKind(wakeup.schedule_kind);
+    setSchedule(wakeup.schedule ?? "");
     setDirectiveText(wakeup.directive_text);
     setNextRunAt(wakeup.next_run_at ?? "");
+    setMaxRetries(String(wakeup.max_retries));
     setEnabled(wakeup.enabled);
     setWakeupError(null);
     setFormMode("edit");
@@ -145,10 +237,22 @@ export function WakeupsEventsTab(props: {
   const handleSaveWakeup = async (event: SubmitEvent) => {
     event.preventDefault();
     const cleanName = name().trim();
+    const kind = scheduleKind();
     const cleanSchedule = schedule().trim();
     const cleanDirective = directiveText().trim();
     const cleanNextRun = nextRunAt().trim();
-    if (!cleanName || !cleanSchedule || !cleanDirective || submittingWakeup()) {
+    const rawMaxRetries = maxRetries().trim();
+    const parsedMaxRetries = rawMaxRetries.length > 0 ? Number(rawMaxRetries) : 3;
+
+    if (!cleanName || !cleanDirective || submittingWakeup()) {
+      return;
+    }
+    if (kind === "cron" && !cleanSchedule) {
+      setWakeupError("Cron wake-ups require a schedule expression.");
+      return;
+    }
+    if (!Number.isInteger(parsedMaxRetries) || parsedMaxRetries < 0) {
+      setWakeupError("Max retries must be a non-negative integer.");
       return;
     }
 
@@ -158,21 +262,28 @@ export function WakeupsEventsTab(props: {
       if (formMode() === "create") {
         await createWakeup(token(), slug(), {
           name: cleanName,
-          schedule: cleanSchedule,
+          schedule_kind: kind,
+          schedule: kind === "cron" ? cleanSchedule : null,
           directive_text: cleanDirective,
           enabled: enabled(),
           next_run_at: cleanNextRun.length > 0 ? cleanNextRun : null,
+          max_retries: parsedMaxRetries,
         });
       } else {
         const id = editingId();
         if (id) {
-          await updateWakeup(token(), slug(), id, {
+          const patch: UpdateWakeupInput = {
             name: cleanName,
-            schedule: cleanSchedule,
+            schedule_kind: kind,
+            schedule: kind === "cron" ? cleanSchedule : null,
             directive_text: cleanDirective,
             enabled: enabled(),
-            next_run_at: cleanNextRun.length > 0 ? cleanNextRun : null,
-          });
+            max_retries: parsedMaxRetries,
+          };
+          if (cleanNextRun !== editingInitialNextRun().trim()) {
+            patch.next_run_at = cleanNextRun.length > 0 ? cleanNextRun : null;
+          }
+          await updateWakeup(token(), slug(), id, patch);
         }
       }
       setFormMode("closed");
@@ -235,9 +346,11 @@ export function WakeupsEventsTab(props: {
       <section class="stack-md">
         <div class="section-head">
           <div>
-            <h3>Recurring Wake-ups</h3>
+            <h3>Wake-ups</h3>
             <p class="muted small-note">
-              Scheduled directives stored in <code class="mono">_niblet_wakeups</code>.
+              Cron and dynamic self-scheduled directives stored in{" "}
+              <code class="mono">_niblet_wakeups</code> with run tracking in{" "}
+              <code class="mono">_niblet_wakeup_runs</code>.
             </p>
           </div>
           <div class="row-actions">
@@ -292,7 +405,38 @@ export function WakeupsEventsTab(props: {
               </label>
 
               <label class="field">
-                <span class="field-label">Schedule</span>
+                <span class="field-label">Schedule Mode</span>
+                <select
+                  class="select"
+                  value={scheduleKind()}
+                  onChange={(e) => {
+                    const nextKind = e.currentTarget.value as ScheduleKind;
+                    setScheduleKind(nextKind);
+                    if (nextKind === "dynamic") {
+                      setSchedule("");
+                    } else if (!schedule().trim()) {
+                      setSchedule("0 9 * * *");
+                    }
+                  }}
+                  disabled={submittingWakeup()}
+                >
+                  <option value="cron">Cron (fixed schedule)</option>
+                  <option value="dynamic">Dynamic (AI sets next_run_at)</option>
+                </select>
+              </label>
+            </div>
+
+            <Show
+              when={scheduleKind() === "cron"}
+              fallback={
+                <p class="field-hint">
+                  Dynamic wake-ups do not use a cron expression; the AI sets{" "}
+                  <code class="mono">next_run_at</code> on each run completion.
+                </p>
+              }
+            >
+              <label class="field">
+                <span class="field-label">Cron Schedule</span>
                 <input
                   type="text"
                   class="input mono"
@@ -303,7 +447,7 @@ export function WakeupsEventsTab(props: {
                   required
                 />
               </label>
-            </div>
+            </Show>
 
             <label class="field">
               <span class="field-label">Directive</span>
@@ -317,9 +461,9 @@ export function WakeupsEventsTab(props: {
               />
             </label>
 
-            <div class="form-grid-2">
+            <div class="form-grid-3">
               <label class="field">
-                <span class="field-label">Next Run At (optional RFC3339)</span>
+                <span class="field-label">Next Run At (optional RFC 3339)</span>
                 <input
                   type="text"
                   class="input mono"
@@ -327,6 +471,20 @@ export function WakeupsEventsTab(props: {
                   onInput={(e) => setNextRunAt(e.currentTarget.value)}
                   placeholder="2026-12-20T09:00:00Z"
                   disabled={submittingWakeup()}
+                />
+              </label>
+
+              <label class="field">
+                <span class="field-label">Max Retries</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  class="input mono"
+                  value={maxRetries()}
+                  onInput={(e) => setMaxRetries(e.currentTarget.value)}
+                  disabled={submittingWakeup()}
+                  required
                 />
               </label>
 
@@ -373,88 +531,237 @@ export function WakeupsEventsTab(props: {
             when={wakeups().length > 0}
             fallback={
               <div class="empty-state compact">
-                <p class="muted">No recurring wake-ups configured.</p>
+                <p class="muted">No wake-ups configured.</p>
               </div>
             }
           >
             <div class="wakeup-grid">
               <For each={wakeups()}>
-                {(wakeup) => (
-                  <article class="wakeup-card">
-                    <div class="wakeup-card-head">
-                      <div class="wakeup-title-group">
-                        <strong>{wakeup.name}</strong>
+                {(wakeup) => {
+                  const isExpanded = () => Boolean(expandedRuns()[wakeup.id]);
+                  const history = () => runHistory()[wakeup.id];
+                  const retriesExhausted = () =>
+                    wakeup.consecutive_failures > wakeup.max_retries;
+
+                  return (
+                    <article
+                      class={[
+                        "wakeup-card",
+                        { "wakeup-card-expanded": isExpanded() },
+                      ]}
+                    >
+                      <div class="wakeup-card-head">
+                        <div class="wakeup-title-group">
+                          <strong>{wakeup.name}</strong>
+                          <span
+                            class={[
+                              "badge",
+                              wakeup.enabled ? "badge-ok" : "badge-muted",
+                            ]}
+                          >
+                            {wakeup.enabled ? "Enabled" : "Disabled"}
+                          </span>
+                          <span
+                            class={[
+                              "badge",
+                              wakeup.schedule_kind === "dynamic"
+                                ? "badge-accent"
+                                : "badge-muted",
+                            ]}
+                          >
+                            {wakeup.schedule_kind}
+                          </span>
+                          <Show when={wakeup.last_status}>
+                            {(status) => (
+                              <span
+                                class={["badge", statusBadgeClass(status())]}
+                              >
+                                {status()}
+                              </span>
+                            )}
+                          </Show>
+                        </div>
+                        <Show when={wakeup.schedule}>
+                          {(sched) => (
+                            <code class="mono schedule-pill">{sched()}</code>
+                          )}
+                        </Show>
+                      </div>
+
+                      <p class="wakeup-directive">{wakeup.directive_text}</p>
+
+                      <div class="wakeup-meta">
+                        <span>Last run: {formatTimestamp(wakeup.last_run_at)}</span>
+                        <span>Next run: {formatTimestamp(wakeup.next_run_at)}</span>
                         <span
                           class={[
-                            "badge",
-                            wakeup.enabled ? "badge-ok" : "badge-muted",
+                            {
+                              "wakeup-meta-danger": retriesExhausted(),
+                              "wakeup-meta-warn":
+                                !retriesExhausted() && wakeup.consecutive_failures > 0,
+                            },
                           ]}
                         >
-                          {wakeup.enabled ? "Enabled" : "Disabled"}
+                          Failures: {wakeup.consecutive_failures} / {wakeup.max_retries}
+                          {retriesExhausted() ? " (exhausted)" : ""}
                         </span>
+                        <Show when={wakeup.lease_until}>
+                          {(lease) => (
+                            <span>Lease until: {formatTimestamp(lease())}</span>
+                          )}
+                        </Show>
                       </div>
-                      <code class="mono schedule-pill">{wakeup.schedule}</code>
-                    </div>
 
-                    <p class="wakeup-directive">{wakeup.directive_text}</p>
+                      <Show when={wakeup.last_error}>
+                        {(err) => (
+                          <div class="wakeup-error mono" role="status">
+                            Last error: {err()}
+                          </div>
+                        )}
+                      </Show>
 
-                    <div class="wakeup-meta">
-                      <span>Last run: {formatTimestamp(wakeup.last_run_at)}</span>
-                      <span>Next run: {formatTimestamp(wakeup.next_run_at)}</span>
-                    </div>
-
-                    <div class="wakeup-actions">
-                      <button
-                        type="button"
-                        class="btn btn-secondary btn-xs"
-                        disabled={togglingId() === wakeup.id}
-                        onClick={() => void handleToggleEnabled(wakeup)}
-                      >
-                        {togglingId() === wakeup.id
-                          ? "Updating…"
-                          : wakeup.enabled
-                            ? "Disable"
-                            : "Enable"}
-                      </button>
-                      <button
-                        type="button"
-                        class="btn btn-ghost btn-xs"
-                        onClick={() => openEditForm(wakeup)}
-                      >
-                        Edit
-                      </button>
-                      <Show
-                        when={confirmDeleteId() === wakeup.id}
-                        fallback={
-                          <button
-                            type="button"
-                            class="btn btn-danger-ghost btn-xs"
-                            onClick={() => setConfirmDeleteId(wakeup.id)}
-                          >
-                            Delete
-                          </button>
-                        }
-                      >
-                        <button
-                          type="button"
-                          class="btn btn-danger btn-xs"
-                          disabled={deletingId() === wakeup.id}
-                          onClick={() => void handleDeleteWakeup(wakeup.id)}
-                        >
-                          {deletingId() === wakeup.id ? "Deleting…" : "Confirm Delete"}
-                        </button>
+                      <div class="wakeup-actions">
                         <button
                           type="button"
                           class="btn btn-secondary btn-xs"
-                          disabled={deletingId() === wakeup.id}
-                          onClick={() => setConfirmDeleteId(null)}
+                          disabled={togglingId() === wakeup.id}
+                          onClick={() => void handleToggleEnabled(wakeup)}
                         >
-                          Cancel
+                          {togglingId() === wakeup.id
+                            ? "Updating…"
+                            : wakeup.enabled
+                              ? "Disable"
+                              : "Enable"}
                         </button>
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-xs"
+                          onClick={() => openEditForm(wakeup)}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-ghost btn-xs"
+                          onClick={() => toggleRunHistory(wakeup.id)}
+                        >
+                          {isExpanded() ? "Hide Runs" : "Run History"}
+                        </button>
+                        <Show
+                          when={confirmDeleteId() === wakeup.id}
+                          fallback={
+                            <button
+                              type="button"
+                              class="btn btn-danger-ghost btn-xs"
+                              onClick={() => setConfirmDeleteId(wakeup.id)}
+                            >
+                              Delete
+                            </button>
+                          }
+                        >
+                          <button
+                            type="button"
+                            class="btn btn-danger btn-xs"
+                            disabled={deletingId() === wakeup.id}
+                            onClick={() => void handleDeleteWakeup(wakeup.id)}
+                          >
+                            {deletingId() === wakeup.id ? "Deleting…" : "Confirm Delete"}
+                          </button>
+                          <button
+                            type="button"
+                            class="btn btn-secondary btn-xs"
+                            disabled={deletingId() === wakeup.id}
+                            onClick={() => setConfirmDeleteId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </Show>
+                      </div>
+
+                      <Show when={isExpanded()}>
+                        <div class="wakeup-runs stack-sm">
+                          <div class="wakeup-runs-head">
+                            <span class="small-note muted">Recent Runs</span>
+                            <button
+                              type="button"
+                              class="btn btn-ghost btn-xs"
+                              disabled={history()?.loading}
+                              onClick={() => void loadRunsForWakeup(wakeup.id)}
+                            >
+                              {history()?.loading ? "Refreshing…" : "Refresh"}
+                            </button>
+                          </div>
+
+                          <Show when={history()?.error}>
+                            {(err) => (
+                              <div class="alert alert-error" role="alert">
+                                {err()}
+                              </div>
+                            )}
+                          </Show>
+
+                          <Show
+                            when={!history()?.loading || (history()?.runs.length ?? 0) > 0}
+                            fallback={<p class="muted small-note">Loading runs…</p>}
+                          >
+                            <Show
+                              when={(history()?.runs.length ?? 0) > 0}
+                              fallback={
+                                <p class="muted small-note">No runs recorded yet.</p>
+                              }
+                            >
+                              <div class="table-scroll">
+                                <table class="data-table compact">
+                                  <thead>
+                                    <tr>
+                                      <th>Attempt</th>
+                                      <th>Status</th>
+                                      <th>Started</th>
+                                      <th>Finished</th>
+                                      <th>Next Run Set</th>
+                                      <th>Error</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    <For each={history()?.runs ?? []}>
+                                      {(run) => (
+                                        <tr>
+                                          <td class="mono">#{run.attempt}</td>
+                                          <td>
+                                            <span
+                                              class={[
+                                                "badge",
+                                                statusBadgeClass(run.status),
+                                              ]}
+                                            >
+                                              {run.status}
+                                            </span>
+                                          </td>
+                                          <td class="nowrap">
+                                            {formatTimestamp(run.started_at)}
+                                          </td>
+                                          <td class="nowrap">
+                                            {formatTimestamp(run.finished_at)}
+                                          </td>
+                                          <td class="nowrap">
+                                            {formatTimestamp(run.next_run_at_set)}
+                                          </td>
+                                          <td class="mono wakeup-run-error">
+                                            {run.error ?? "—"}
+                                          </td>
+                                        </tr>
+                                      )}
+                                    </For>
+                                  </tbody>
+                                </table>
+                              </div>
+                            </Show>
+                          </Show>
+                        </div>
                       </Show>
-                    </div>
-                  </article>
-                )}
+                    </article>
+                  );
+                }}
               </For>
             </div>
           </Show>

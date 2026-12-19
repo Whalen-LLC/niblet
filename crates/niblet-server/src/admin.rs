@@ -10,7 +10,7 @@ use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use niblet_core::{
     ApiKeyInfo, DocSummary, EventQuery, MintedApiKey, NewWakeup, QueryResult, ReadSqlOptions, Row,
-    RowQuery, SmartDoc, Store, UpdateWakeup, Wakeup, clamp_sql_rows,
+    RowQuery, SmartDoc, Store, UpdateWakeup, Wakeup, WakeupRun, clamp_sql_rows,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,9 +18,11 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::api::{
-    ApiError, EventsResponse, FileContentResponse, FilesResponse, KeysResponse, ListEventsParams,
-    MintKeyRequest, QueryRowsParams, RowsResponse, SqlRequest, TablesResponse, WakeupsResponse,
-    WriteFileRequest, WriteFileResponse, extract_bearer_token, run_blocking,
+    ApiError, ClaimWakeupRunRequest, CompleteWakeupRunRequest, DueWakeupsQuery, EventsResponse,
+    FailWakeupRunRequest, FileContentResponse, FilesResponse, KeysResponse, ListEventsParams,
+    ListWakeupRunsQuery, MintKeyRequest, QueryRowsParams, RowsResponse, SqlRequest, TablesResponse,
+    WakeupRunsResponse, WakeupsResponse, WriteFileRequest, WriteFileResponse, extract_bearer_token,
+    run_blocking,
 };
 
 #[derive(Clone)]
@@ -163,8 +165,28 @@ pub(crate) fn admin_routes(store: Arc<Store>, auth: AdminAuthConfig) -> Router {
             get(list_wakeups).post(create_wakeup),
         )
         .route(
+            "/api/v1/admin/docs/{slug}/wakeups/due",
+            get(list_due_wakeups),
+        )
+        .route(
             "/api/v1/admin/docs/{slug}/wakeups/{id}",
             patch(update_wakeup).delete(delete_wakeup),
+        )
+        .route(
+            "/api/v1/admin/docs/{slug}/wakeups/{id}/runs",
+            get(list_wakeup_runs),
+        )
+        .route(
+            "/api/v1/admin/docs/{slug}/wakeups/{id}/claim",
+            post(claim_wakeup_run),
+        )
+        .route(
+            "/api/v1/admin/docs/{slug}/wakeup-runs/{run_id}/complete",
+            post(complete_wakeup_run),
+        )
+        .route(
+            "/api/v1/admin/docs/{slug}/wakeup-runs/{run_id}/fail",
+            post(fail_wakeup_run),
         )
         .route(
             "/api/v1/admin/docs/{slug}/keys",
@@ -354,7 +376,7 @@ async fn query_rows(
     let rows = run_blocking(move || {
         let doc = store.open_cached(&params.slug)?;
         let rows = match params.table.as_str() {
-            "_niblet_meta" | "_niblet_events" | "_niblet_wakeups" => {
+            "_niblet_meta" | "_niblet_events" | "_niblet_wakeups" | "_niblet_wakeup_runs" => {
                 read_safe_internal_rows(&doc, &params.table, limit, query.offset.unwrap_or(0))?
             }
             _ => {
@@ -444,6 +466,20 @@ async fn list_wakeups(
     Ok(Json(WakeupsResponse { wakeups }))
 }
 
+async fn list_due_wakeups(
+    State(state): State<AdminState>,
+    Path(slug): Path<String>,
+    Query(query): Query<DueWakeupsQuery>,
+) -> Result<Json<WakeupsResponse>, ApiError> {
+    let store = Arc::clone(&state.store);
+    let wakeups = run_blocking(move || {
+        let doc = store.open_cached(&slug)?;
+        Ok(doc.list_due_wakeups(query.now.as_deref())?)
+    })
+    .await?;
+    Ok(Json(WakeupsResponse { wakeups }))
+}
+
 async fn create_wakeup(
     State(state): State<AdminState>,
     Path(slug): Path<String>,
@@ -462,6 +498,12 @@ async fn create_wakeup(
 struct DocIdPathParams {
     slug: String,
     id: String,
+}
+
+#[derive(Deserialize)]
+struct DocRunIdPathParams {
+    slug: String,
+    run_id: String,
 }
 
 async fn update_wakeup(
@@ -490,6 +532,71 @@ async fn delete_wakeup(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_wakeup_runs(
+    State(state): State<AdminState>,
+    Path(params): Path<DocIdPathParams>,
+    Query(query): Query<ListWakeupRunsQuery>,
+) -> Result<Json<WakeupRunsResponse>, ApiError> {
+    let store = Arc::clone(&state.store);
+    let runs = run_blocking(move || {
+        let doc = store.open_cached(&params.slug)?;
+        Ok(doc.list_wakeup_runs(&params.id, query.limit)?)
+    })
+    .await?;
+    Ok(Json(WakeupRunsResponse { runs }))
+}
+
+async fn claim_wakeup_run(
+    State(state): State<AdminState>,
+    Path(params): Path<DocIdPathParams>,
+    Json(req): Json<ClaimWakeupRunRequest>,
+) -> Result<(StatusCode, Json<WakeupRun>), ApiError> {
+    let store = Arc::clone(&state.store);
+    let run = run_blocking(move || {
+        let doc = store.open_cached(&params.slug)?;
+        Ok(doc.claim_wakeup_run(&params.id, req.lease_seconds, req.now.as_deref())?)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(run)))
+}
+
+async fn complete_wakeup_run(
+    State(state): State<AdminState>,
+    Path(params): Path<DocRunIdPathParams>,
+    Json(req): Json<CompleteWakeupRunRequest>,
+) -> Result<Json<WakeupRun>, ApiError> {
+    let store = Arc::clone(&state.store);
+    let run = run_blocking(move || {
+        let doc = store.open_cached(&params.slug)?;
+        Ok(doc.complete_wakeup_run(
+            &params.run_id,
+            req.next_run_at.as_deref(),
+            req.now.as_deref(),
+        )?)
+    })
+    .await?;
+    Ok(Json(run))
+}
+
+async fn fail_wakeup_run(
+    State(state): State<AdminState>,
+    Path(params): Path<DocRunIdPathParams>,
+    Json(req): Json<FailWakeupRunRequest>,
+) -> Result<Json<WakeupRun>, ApiError> {
+    let store = Arc::clone(&state.store);
+    let run = run_blocking(move || {
+        let doc = store.open_cached(&params.slug)?;
+        Ok(doc.fail_wakeup_run(
+            &params.run_id,
+            &req.error,
+            req.retry_at.as_deref(),
+            req.now.as_deref(),
+        )?)
+    })
+    .await?;
+    Ok(Json(run))
 }
 
 async fn list_keys(

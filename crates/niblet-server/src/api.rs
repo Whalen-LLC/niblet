@@ -10,7 +10,7 @@ use axum::{Json, Router};
 use niblet_core::{
     ApiKeyInfo, ApiKeyScope, ColumnDef, DocSummary, Error, Event, EventQuery, MintedApiKey,
     NewEvent, NewWakeup, QueryResult, ReadSqlOptions, Row, RowQuery, SmartDoc, Store, TableDef,
-    TableInfo, UpdateWakeup, Wakeup, clamp_sql_rows,
+    TableInfo, UpdateWakeup, Wakeup, WakeupRun, clamp_sql_rows,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -121,6 +121,8 @@ impl From<Error> for ApiError {
                 format!("SQL response exceeds {max_bytes} byte limit"),
             ),
             Error::NotFound => Self::new(StatusCode::NOT_FOUND, "record not found"),
+            Error::InvalidInput(msg) => Self::new(StatusCode::BAD_REQUEST, msg),
+            Error::Conflict(msg) => Self::new(StatusCode::CONFLICT, msg),
             Error::InvalidApiKey(msg) => Self::new(StatusCode::BAD_REQUEST, msg),
             Error::Unauthorized => Self::unauthorized("unauthorized"),
             Error::KeyRevoked => Self::unauthorized("API key has been revoked"),
@@ -179,9 +181,26 @@ pub(crate) fn scoped_routes(state: AppState) -> Router {
             "/api/v1/docs/{slug}/wakeups",
             get(list_wakeups).post(create_wakeup),
         )
+        .route("/api/v1/docs/{slug}/wakeups/due", get(list_due_wakeups))
         .route(
             "/api/v1/docs/{slug}/wakeups/{id}",
             patch(update_wakeup).delete(delete_wakeup),
+        )
+        .route(
+            "/api/v1/docs/{slug}/wakeups/{id}/runs",
+            get(list_wakeup_runs),
+        )
+        .route(
+            "/api/v1/docs/{slug}/wakeups/{id}/claim",
+            post(claim_wakeup_run),
+        )
+        .route(
+            "/api/v1/docs/{slug}/wakeup-runs/{run_id}/complete",
+            post(complete_wakeup_run),
+        )
+        .route(
+            "/api/v1/docs/{slug}/wakeup-runs/{run_id}/fail",
+            post(fail_wakeup_run),
         )
         .route("/api/v1/docs/{slug}/keys", get(list_keys).post(mint_key))
         .route("/api/v1/docs/{slug}/keys/{id}", delete(revoke_key))
@@ -544,12 +563,56 @@ pub(crate) struct WakeupsResponse {
     pub(crate) wakeups: Vec<Wakeup>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct WakeupRunsResponse {
+    pub(crate) runs: Vec<WakeupRun>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct DueWakeupsQuery {
+    pub(crate) now: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct ListWakeupRunsQuery {
+    pub(crate) limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ClaimWakeupRunRequest {
+    pub(crate) lease_seconds: i64,
+    pub(crate) now: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub(crate) struct CompleteWakeupRunRequest {
+    pub(crate) next_run_at: Option<String>,
+    pub(crate) now: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct FailWakeupRunRequest {
+    pub(crate) error: String,
+    pub(crate) retry_at: Option<String>,
+    pub(crate) now: Option<String>,
+}
+
 async fn list_wakeups(
     Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<WakeupsResponse>, ApiError> {
     auth.require(ApiKeyScope::Read)?;
     let doc = auth.doc;
     let wakeups = run_blocking(move || Ok(doc.list_wakeups()?)).await?;
+    Ok(Json(WakeupsResponse { wakeups }))
+}
+
+async fn list_due_wakeups(
+    Extension(auth): Extension<AuthContext>,
+    Query(query): Query<DueWakeupsQuery>,
+) -> Result<Json<WakeupsResponse>, ApiError> {
+    auth.require(ApiKeyScope::Read)?;
+    let doc = auth.doc;
+    let wakeups = run_blocking(move || Ok(doc.list_due_wakeups(query.now.as_deref())?)).await?;
     Ok(Json(WakeupsResponse { wakeups }))
 }
 
@@ -566,6 +629,11 @@ async fn create_wakeup(
 #[derive(Deserialize)]
 struct IdPathParams {
     id: String,
+}
+
+#[derive(Deserialize)]
+struct RunIdPathParams {
+    run_id: String,
 }
 
 async fn update_wakeup(
@@ -591,6 +659,68 @@ async fn delete_wakeup(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_wakeup_runs(
+    Extension(auth): Extension<AuthContext>,
+    Path(params): Path<IdPathParams>,
+    Query(query): Query<ListWakeupRunsQuery>,
+) -> Result<Json<WakeupRunsResponse>, ApiError> {
+    auth.require(ApiKeyScope::Read)?;
+    let doc = auth.doc;
+    let runs = run_blocking(move || Ok(doc.list_wakeup_runs(&params.id, query.limit)?)).await?;
+    Ok(Json(WakeupRunsResponse { runs }))
+}
+
+async fn claim_wakeup_run(
+    Extension(auth): Extension<AuthContext>,
+    Path(params): Path<IdPathParams>,
+    Json(req): Json<ClaimWakeupRunRequest>,
+) -> Result<(StatusCode, Json<WakeupRun>), ApiError> {
+    auth.require(ApiKeyScope::Write)?;
+    let doc = auth.doc;
+    let run = run_blocking(move || {
+        Ok(doc.claim_wakeup_run(&params.id, req.lease_seconds, req.now.as_deref())?)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(run)))
+}
+
+async fn complete_wakeup_run(
+    Extension(auth): Extension<AuthContext>,
+    Path(params): Path<RunIdPathParams>,
+    Json(req): Json<CompleteWakeupRunRequest>,
+) -> Result<Json<WakeupRun>, ApiError> {
+    auth.require(ApiKeyScope::Write)?;
+    let doc = auth.doc;
+    let run = run_blocking(move || {
+        Ok(doc.complete_wakeup_run(
+            &params.run_id,
+            req.next_run_at.as_deref(),
+            req.now.as_deref(),
+        )?)
+    })
+    .await?;
+    Ok(Json(run))
+}
+
+async fn fail_wakeup_run(
+    Extension(auth): Extension<AuthContext>,
+    Path(params): Path<RunIdPathParams>,
+    Json(req): Json<FailWakeupRunRequest>,
+) -> Result<Json<WakeupRun>, ApiError> {
+    auth.require(ApiKeyScope::Write)?;
+    let doc = auth.doc;
+    let run = run_blocking(move || {
+        Ok(doc.fail_wakeup_run(
+            &params.run_id,
+            &req.error,
+            req.retry_at.as_deref(),
+            req.now.as_deref(),
+        )?)
+    })
+    .await?;
+    Ok(Json(run))
 }
 
 #[derive(Serialize)]

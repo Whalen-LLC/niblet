@@ -21,7 +21,7 @@ Niblet is an open-source store for **smart docs**.
 
 - `Cargo.toml` — Rust Cargo workspace (`AGPL-3.0-only`).
 - `crates/niblet-core` — shared core domain library.
-- `crates/niblet-server` — HTTP server binary (`NIBLET_BIND`, default `0.0.0.0:8787`, `/healthz`).
+- `crates/niblet-server` — HTTP server binary (`NIBLET_BIND`, default `127.0.0.1:8787`, `/healthz`).
 - `crates/niblet-mcp` — MCP server crate (placeholder in M0, implemented in M2).
 - `examples/coflect` — Coflect reference example crate (`coflect-seed`), Smart Doc templates, and end-to-end tests.
 - `web/` — Solid 2.0 + TypeScript + Vite frontend managed with `pnpm`.

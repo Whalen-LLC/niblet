@@ -812,3 +812,123 @@ fn dev_insecure_loopback_validation_rules() {
         validate_bind_for_admin_auth("0.0.0.0:8787", &AdminAuthConfig::from_token("tok")).is_ok()
     );
 }
+
+#[tokio::test]
+async fn admin_dynamic_wakeup_lifecycle_and_runs_table_inspection() {
+    let dir = tempdir().unwrap();
+    let store = Arc::new(Store::open(dir.path()).unwrap());
+    let app = router_with_store_and_admin_auth(Arc::clone(&store), AdminAuthConfig::DevInsecure);
+
+    store.create_doc("ops", "Ops", "").unwrap();
+
+    let (status, wakeup) = send(
+        &app,
+        Method::POST,
+        "/api/v1/admin/docs/ops/wakeups",
+        None,
+        Some(json!({
+            "name": "check-reminders",
+            "schedule_kind": "dynamic",
+            "directive_text": "Check reminders and reschedule",
+            "next_run_at": "2026-12-20T09:00:00Z",
+            "max_retries": 2
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let wakeup_id = wakeup["id"].as_str().unwrap().to_string();
+
+    let (status, due) = send(
+        &app,
+        Method::GET,
+        "/api/v1/admin/docs/ops/wakeups/due?now=2026-12-20T09:00:00Z",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(due["wakeups"].as_array().unwrap().len(), 1);
+
+    let (status, run1) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/docs/ops/wakeups/{wakeup_id}/claim"),
+        None,
+        Some(json!({ "lease_seconds": 30, "now": "2026-12-20T09:00:05Z" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let run1_id = run1["id"].as_str().unwrap().to_string();
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/docs/ops/wakeups/{wakeup_id}/claim"),
+        None,
+        Some(json!({ "lease_seconds": 30, "now": "2026-12-20T09:00:10Z" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, failed) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/docs/ops/wakeup-runs/{run1_id}/fail"),
+        None,
+        Some(json!({
+            "error": "network hiccup",
+            "retry_at": "2026-12-20T09:02:00Z",
+            "now": "2026-12-20T09:00:15Z"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(failed["status"], "failed");
+
+    let (status, run2) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/docs/ops/wakeups/{wakeup_id}/claim"),
+        None,
+        Some(json!({ "lease_seconds": 60, "now": "2026-12-20T09:02:00Z" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let run2_id = run2["id"].as_str().unwrap().to_string();
+
+    let (status, completed) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/docs/ops/wakeup-runs/{run2_id}/complete"),
+        None,
+        Some(json!({
+            "next_run_at": "2026-12-20T18:00:00Z",
+            "now": "2026-12-20T09:02:05Z"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(completed["status"], "succeeded");
+
+    let (status, runs) = send(
+        &app,
+        Method::GET,
+        &format!("/api/v1/admin/docs/ops/wakeups/{wakeup_id}/runs"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 2);
+
+    let (status, table_rows) = send(
+        &app,
+        Method::GET,
+        "/api/v1/admin/docs/ops/tables/_niblet_wakeup_runs/rows?limit=10",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(table_rows["rows"].as_array().unwrap().len(), 2);
+}

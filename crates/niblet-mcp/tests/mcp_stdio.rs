@@ -120,6 +120,11 @@ fn mcp_lifecycle_initialize_notification_ping_and_tools_list() {
         "create_wakeup",
         "update_wakeup",
         "delete_wakeup",
+        "list_due_wakeups",
+        "claim_wakeup_run",
+        "complete_wakeup_run",
+        "fail_wakeup_run",
+        "list_wakeup_runs",
         "mint_api_key",
         "list_api_keys",
         "revoke_api_key",
@@ -443,4 +448,143 @@ fn mcp_error_handling_for_unknown_tools_invalid_params_and_malformed_json() {
 
     let missing_arg = call_tool(&server, 5, "get_doc", json!({}));
     assert_eq!(missing_arg["result"]["isError"], true);
+}
+
+#[test]
+fn mcp_dynamic_wakeup_lifecycle_and_retry_tools() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let server = McpServer::new(store);
+
+    let _ = parse_tool_ok(&call_tool(
+        &server,
+        1,
+        "create_doc",
+        json!({ "slug": "scheduler", "title": "Scheduler" }),
+    ));
+
+    let bad_dynamic = call_tool(
+        &server,
+        2,
+        "create_wakeup",
+        json!({
+            "slug": "scheduler",
+            "name": "bad",
+            "schedule_kind": "dynamic",
+            "schedule": "0 9 * * *",
+            "directive_text": "Should fail"
+        }),
+    );
+    assert_eq!(bad_dynamic["result"]["isError"], true);
+
+    let created = parse_tool_ok(&call_tool(
+        &server,
+        3,
+        "create_wakeup",
+        json!({
+            "slug": "scheduler",
+            "name": "adaptive-check",
+            "schedule_kind": "dynamic",
+            "directive_text": "Check status and set next_run_at",
+            "next_run_at": "2026-12-20T10:00:00Z",
+            "max_retries": 2
+        }),
+    ));
+    let wakeup_id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["schedule_kind"], "dynamic");
+    assert!(created["schedule"].is_null());
+    assert_eq!(created["max_retries"], 2);
+
+    let due = parse_tool_ok(&call_tool(
+        &server,
+        4,
+        "list_due_wakeups",
+        json!({ "slug": "scheduler", "now": "2026-12-20T10:00:00Z" }),
+    ));
+    assert_eq!(due["wakeups"].as_array().unwrap().len(), 1);
+    assert_eq!(due["wakeups"][0]["id"], wakeup_id);
+
+    let run1 = parse_tool_ok(&call_tool(
+        &server,
+        5,
+        "claim_wakeup_run",
+        json!({
+            "slug": "scheduler",
+            "wakeup_id": wakeup_id,
+            "lease_seconds": 60,
+            "now": "2026-12-20T10:00:05Z"
+        }),
+    ));
+    let run1_id = run1["id"].as_str().unwrap().to_string();
+    assert_eq!(run1["status"], "running");
+    assert_eq!(run1["attempt"], 1);
+
+    let double_claim = call_tool(
+        &server,
+        6,
+        "claim_wakeup_run",
+        json!({
+            "slug": "scheduler",
+            "wakeup_id": wakeup_id,
+            "lease_seconds": 60,
+            "now": "2026-12-20T10:00:10Z"
+        }),
+    );
+    assert_eq!(double_claim["result"]["isError"], true);
+
+    let failed = parse_tool_ok(&call_tool(
+        &server,
+        7,
+        "fail_wakeup_run",
+        json!({
+            "slug": "scheduler",
+            "run_id": run1_id,
+            "error": "rate limited",
+            "retry_at": "2026-12-20T10:05:00Z",
+            "now": "2026-12-20T10:00:20Z"
+        }),
+    ));
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["next_run_at_set"], "2026-12-20T10:05:00.000Z");
+
+    let run2 = parse_tool_ok(&call_tool(
+        &server,
+        8,
+        "claim_wakeup_run",
+        json!({
+            "slug": "scheduler",
+            "wakeup_id": wakeup_id,
+            "lease_seconds": 60,
+            "now": "2026-12-20T10:05:00Z"
+        }),
+    ));
+    let run2_id = run2["id"].as_str().unwrap().to_string();
+    assert_eq!(run2["attempt"], 2);
+
+    let completed = parse_tool_ok(&call_tool(
+        &server,
+        9,
+        "complete_wakeup_run",
+        json!({
+            "slug": "scheduler",
+            "run_id": run2_id,
+            "next_run_at": "2026-12-21T08:00:00Z",
+            "now": "2026-12-20T10:05:10Z"
+        }),
+    ));
+    assert_eq!(completed["status"], "succeeded");
+    assert_eq!(completed["next_run_at_set"], "2026-12-21T08:00:00.000Z");
+
+    let runs = parse_tool_ok(&call_tool(
+        &server,
+        10,
+        "list_wakeup_runs",
+        json!({ "slug": "scheduler", "wakeup_id": wakeup_id, "limit": 10 }),
+    ));
+    let run_list = runs["runs"].as_array().unwrap();
+    assert_eq!(run_list.len(), 2);
+    assert_eq!(run_list[0]["id"], run2_id);
+    assert_eq!(run_list[0]["status"], "succeeded");
+    assert_eq!(run_list[1]["id"], run1_id);
+    assert_eq!(run_list[1]["status"], "failed");
 }
