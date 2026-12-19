@@ -1,0 +1,27 @@
+# Rust
+/target
+
+# Node / frontend
+node_modules/
+web/dist/
+.pnpm-store/
+
+# Local data
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+/data
+
+# Secrets / local config
+.env
+.env.*
+!.env.example
+deploy/ansible/inventory.yml
+
+# Logs / pids
+*.log
+*.pid
+
+# OS
+.DS_Store
