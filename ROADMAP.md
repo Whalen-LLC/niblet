@@ -19,11 +19,11 @@ Milestones M0–M4. Each milestone lands through reviewed pull requests.
 - MCP tools to create and fashion smart docs, define relational tables, edit `.mdx` files, and mint or revoke per-doc API keys.
 - Scoped HTTP API for CRUD operations and read-only SQL.
 
-## M3: Solid 2.0 User Frontend
+## M3: Solid 2.0 User Frontend (Done)
 
-- Browse smart docs and read or edit `.mdx` files.
-- Inspect SQLite tables and run read-only SQL.
-- Manage API keys and view recurring wake-ups.
+- Operator HTTP API (`/api/v1/admin/*`) with fail-closed constant-time bearer auth and opt-in local dev mode.
+- Solid 2.0 workbench for browsing/creating/deleting smart docs and editing `.md`/`.mdx` files with safe JSX preview.
+- Table schema & row inspector, bounded read-only SQL console, scoped API key management, and wake-ups/events panels.
 
 ## M4: Coflect Reference Example
 

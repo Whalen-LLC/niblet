@@ -25,7 +25,7 @@ Niblet is an open-source store for **smart docs**.
 - `crates/niblet-mcp` — MCP server crate (placeholder in M0, implemented in M2).
 - `web/` — Solid 2.0 + TypeScript + Vite frontend managed with `pnpm`.
 - `justfile` — single command surface (`dev`, `check`, `test`, `build`, `release`, `deploy-test`, `deploy-prod`).
-- `Procfile.dev` — `hivemind` dev processes bound to `0.0.0.0` (backend `:8787`, web `:5173`).
+- `Procfile.dev` — `hivemind` dev processes bound to loopback (`127.0.0.1`) by default (backend `:8787`, web `:5173`); remote access uses `NIBLET_ADMIN_TOKEN`.
 - `deploy/ansible/` — Ansible deployment playbook and `inventory.example.yml`.
 - `.github/workflows/ci.yml` — CI workflow on GitHub-hosted `ubuntu-latest` (self-hosted `ci-mac` optional later).
 

@@ -1,3 +1,4 @@
+mod admin;
 mod api;
 
 use std::path::PathBuf;
@@ -7,6 +8,7 @@ use axum::{Json, Router, routing::get};
 use niblet_core::Store;
 use serde::Serialize;
 
+pub use admin::{AdminAuthConfig, is_loopback_bind, validate_bind_for_admin_auth};
 pub use api::AppState;
 pub use niblet_core::{MAX_SQL_RESPONSE_BYTES, MAX_SQL_ROWS, MAX_SQL_TIMEOUT_MS};
 
@@ -49,8 +51,16 @@ pub fn router() -> Router {
 }
 
 pub fn router_with_store(store: Arc<Store>) -> Router {
-    let state = AppState { store };
-    router().merge(api::scoped_routes(state))
+    router_with_store_and_admin_auth(store, AdminAuthConfig::Disabled)
+}
+
+pub fn router_with_store_and_admin_auth(store: Arc<Store>, admin_auth: AdminAuthConfig) -> Router {
+    let state = AppState {
+        store: Arc::clone(&store),
+    };
+    router()
+        .merge(api::scoped_routes(state))
+        .merge(admin::admin_routes(store, admin_auth))
 }
 
 async fn healthz() -> Json<HealthResponse> {

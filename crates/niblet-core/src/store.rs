@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
@@ -287,23 +287,31 @@ impl SmartDoc {
         Ok(fs::read_to_string(target)?)
     }
 
-    pub fn write_file(&self, rel_path: &str, content: &str) -> Result<()> {
+    fn prepare_write_target(&self, rel_path: &str) -> Result<(PathBuf, PathBuf)> {
         let target = resolve_write_path(&self.dir, rel_path)?;
         let root = fs::canonicalize(&self.dir)?;
 
-        let parent = target.parent().ok_or_else(|| {
-            Error::InvalidPath(
-                rel_path.to_string(),
-                "path has no parent directory".to_string(),
-            )
-        })?;
-        fs::create_dir_all(parent)?;
-        if !fs::canonicalize(parent)?.starts_with(&root) {
+        let parent = target
+            .parent()
+            .ok_or_else(|| {
+                Error::InvalidPath(
+                    rel_path.to_string(),
+                    "path has no parent directory".to_string(),
+                )
+            })?
+            .to_path_buf();
+        fs::create_dir_all(&parent)?;
+        if !fs::canonicalize(&parent)?.starts_with(&root) {
             return Err(Error::InvalidPath(
                 rel_path.to_string(),
                 "parent directory escapes smart doc directory".to_string(),
             ));
         }
+        Ok((target, parent))
+    }
+
+    pub fn write_file(&self, rel_path: &str, content: &str) -> Result<()> {
+        let (target, parent) = self.prepare_write_target(rel_path)?;
 
         let tmp_name = format!(".niblet-tmp-{}", Uuid::new_v4());
         let tmp_path = parent.join(tmp_name);
@@ -313,6 +321,26 @@ impl SmartDoc {
         }
         if let Err(err) = fs::rename(&tmp_path, &target) {
             let _ = fs::remove_file(&tmp_path);
+            return Err(Error::Io(err));
+        }
+        Ok(())
+    }
+
+    pub fn create_file(&self, rel_path: &str, content: &str) -> Result<()> {
+        let (target, _) = self.prepare_write_target(rel_path)?;
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                return Err(Error::FileAlreadyExists(rel_path.to_string()));
+            }
+            Err(err) => return Err(Error::Io(err)),
+        };
+        if let Err(err) = file.write_all(content.as_bytes()) {
+            let _ = fs::remove_file(&target);
             return Err(Error::Io(err));
         }
         Ok(())

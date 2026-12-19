@@ -1,2 +1,2 @@
-server: NIBLET_BIND=0.0.0.0:8787 cargo run -p niblet-server
+server: NIBLET_BIND=127.0.0.1:8787 NIBLET_DEV_INSECURE_ADMIN=1 cargo run -p niblet-server
 web: pnpm --dir web run dev
