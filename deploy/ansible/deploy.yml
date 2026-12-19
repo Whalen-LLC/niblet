@@ -1,0 +1,11 @@
+---
+- name: Deploy Niblet
+  hosts: all
+  gather_facts: false
+  vars:
+    niblet_env: test
+    niblet_ref: main
+  tasks:
+    - name: Print deployment target
+      ansible.builtin.debug:
+        msg: "Would deploy Niblet ref={{ niblet_ref }} to env={{ niblet_env }} on {{ inventory_hostname }}"

@@ -18,15 +18,21 @@ Status: early scaffolding (milestone M0). See [ROADMAP.md](ROADMAP.md).
 
 ## Development
 
-Requires Rust (stable, with `rustfmt` and `clippy`), `pnpm`, `just`, and
-optionally `hivemind` for `just dev`.
+Requires Rust (stable, with `rustfmt` and `clippy`), Node.js (22+), `pnpm`,
+`just`, and optionally `hivemind` (for `just dev`) and `ansible-playbook` (for
+deploy recipes).
 
 ```sh
-just dev     # run backend + frontend dev servers (hivemind, bound to 0.0.0.0)
-just check   # formatting, lint, typecheck, lockfile guard
-just test    # Rust + frontend tests
-just build   # release build
+pnpm --dir web install --frozen-lockfile
+just dev     # run backend (:8787) + frontend (:5173) via hivemind on 0.0.0.0
+just check   # lockfile guard, formatting, lint, frontend typecheck
+just test    # Rust workspace tests
+just build   # release backend + production frontend build
 ```
+
+For deployments, copy `deploy/ansible/inventory.example.yml` to
+`deploy/ansible/inventory.yml` (gitignored) and use `just deploy-test [ref]` or
+`just deploy-prod <tag>`.
 
 ## License
 
