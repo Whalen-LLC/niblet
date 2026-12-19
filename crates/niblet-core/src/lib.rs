@@ -1,3 +1,4 @@
+pub mod api_keys;
 pub mod error;
 pub mod events;
 pub mod query;
@@ -8,9 +9,13 @@ pub mod templates;
 pub mod validate;
 pub mod wakeups;
 
+pub use api_keys::{ApiKeyInfo, ApiKeyScope, MintedApiKey};
 pub use error::{Error, Result};
 pub use events::{Event, EventQuery, NewEvent};
-pub use query::{DEFAULT_MAX_ROWS, DEFAULT_QUERY_TIMEOUT, QueryResult};
+pub use query::{
+    DEFAULT_MAX_ROWS, DEFAULT_QUERY_TIMEOUT, MAX_SQL_RESPONSE_BYTES, MAX_SQL_ROWS,
+    MAX_SQL_TIMEOUT_MS, QueryResult, ReadSqlOptions, clamp_sql_rows, clamp_sql_timeout,
+};
 pub use rows::{FilterOp, Row, RowFilter, RowQuery};
 pub use schema::{
     CURRENT_SCHEMA_VERSION, ColumnDef, ColumnInfo, ColumnType, DB_FILE, TableDef, TableInfo,

@@ -1,5 +1,5 @@
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -8,6 +8,16 @@ use crate::now_rfc3339;
 
 fn default_true() -> bool {
     true
+}
+
+fn deserialize_double_option<'de, T, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -41,7 +51,9 @@ pub struct UpdateWakeup {
     pub schedule: Option<String>,
     pub directive_text: Option<String>,
     pub enabled: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub last_run_at: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub next_run_at: Option<Option<String>>,
     pub metadata: Option<Value>,
 }

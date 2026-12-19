@@ -53,8 +53,20 @@ pub enum Error {
     #[error("SQL query timed out")]
     QueryTimeout,
 
+    #[error("SQL response exceeds {max_bytes} byte limit")]
+    ResponseTooLarge { max_bytes: usize },
+
     #[error("record not found")]
     NotFound,
+
+    #[error("invalid API key: {0}")]
+    InvalidApiKey(String),
+
+    #[error("unauthorized")]
+    Unauthorized,
+
+    #[error("API key has been revoked")]
+    KeyRevoked,
 
     #[error("unsupported schema version {found} (maximum supported: {supported})")]
     UnsupportedSchemaVersion { found: u32, supported: u32 },
@@ -67,4 +79,14 @@ pub enum Error {
 
     #[error("JSON serialization error: {0}")]
     Json(#[from] serde_json::Error),
+}
+
+impl Error {
+    pub fn is_constraint_violation(&self) -> bool {
+        matches!(
+            self,
+            Self::Sqlite(rusqlite::Error::SqliteFailure(err, _))
+                if err.code == rusqlite::ErrorCode::ConstraintViolation
+        )
+    }
 }

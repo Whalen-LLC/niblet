@@ -763,6 +763,8 @@ fn read_sql_blocks_api_keys_and_enforces_resource_bounds() {
         "SELECT * FROM _niblet_api_keys",
         "SELECT key_hash FROM _NIBLET_API_KEYS",
         "SELECT COUNT(*) FROM _niblet_api_keys",
+        "SELECT * FROM sqlite_temp_master",
+        "SELECT * FROM sqlite_temp_schema",
     ] {
         assert!(
             matches!(doc.read_sql(sql, None), Err(Error::ReadOnlyViolation(_))),
@@ -770,9 +772,60 @@ fn read_sql_blocks_api_keys_and_enforces_resource_bounds() {
         );
     }
 
+    for sql in [
+        "SELECT * FROM sqlite_dbpage",
+        "SELECT * FROM sqlite_dbdata",
+        "SELECT * FROM dbstat",
+        "SELECT * FROM sqlite_stmt",
+    ] {
+        let err = doc
+            .read_sql(sql, None)
+            .expect_err(&format!("expected read_sql to reject {sql}"));
+        assert!(
+            matches!(err, Error::ReadOnlyViolation(_) | Error::InvalidQuery(_)),
+            "unexpected error for {sql}: {err:?}"
+        );
+    }
+
+    assert!(doc.read_sql("SELECT name FROM sqlite_master", None).is_ok());
+    assert!(doc.read_sql("SELECT name FROM sqlite_schema", None).is_ok());
+
     assert!(matches!(
         doc.read_sql("SELECT zeroblob(500000000)", None),
         Err(Error::InvalidQuery(_))
+    ));
+
+    let started = std::time::Instant::now();
+    let recursive_big_blob = "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r) SELECT zeroblob(16000000) FROM r";
+    assert!(matches!(
+        doc.read_sql(recursive_big_blob, None),
+        Err(Error::InvalidQuery(_) | Error::ResponseTooLarge { .. })
+    ));
+    assert!(started.elapsed() < Duration::from_secs(1));
+
+    let started = std::time::Instant::now();
+    let multi_row_blob = "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r) SELECT zeroblob(200000) FROM r";
+    assert!(matches!(
+        doc.read_sql(multi_row_blob, None),
+        Err(Error::ResponseTooLarge {
+            max_bytes: niblet_core::MAX_SQL_RESPONSE_BYTES
+        })
+    ));
+    assert!(started.elapsed() < Duration::from_secs(1));
+
+    assert!(matches!(
+        doc.read_sql("SELECT zeroblob(600000)", None),
+        Err(Error::ResponseTooLarge {
+            max_bytes: niblet_core::MAX_SQL_RESPONSE_BYTES
+        })
+    ));
+
+    let multi_row_text = "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n < 200) SELECT hex(zeroblob(5000)) FROM r";
+    assert!(matches!(
+        doc.read_sql(multi_row_text, None),
+        Err(Error::ResponseTooLarge {
+            max_bytes: niblet_core::MAX_SQL_RESPONSE_BYTES
+        })
     ));
 
     let oversized_sql = format!("SELECT '{}'", "a".repeat(120_000));
