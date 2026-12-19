@@ -125,6 +125,20 @@ fn resolve_pk_column(columns: &[ColumnInfo], table: &str) -> Result<String> {
     }
 }
 
+fn id_to_sql(columns: &[ColumnInfo], pk: &str, id: &Value) -> Result<SqlValue> {
+    if let Value::String(s) = id {
+        let is_int_pk = pk == "rowid"
+            || columns
+                .iter()
+                .find(|c| c.name == pk)
+                .is_some_and(|c| c.col_type.eq_ignore_ascii_case("INTEGER"));
+        if is_int_pk && let Ok(i) = s.parse::<i64>() {
+            return Ok(SqlValue::Integer(i));
+        }
+    }
+    json_to_sql(id)
+}
+
 fn ensure_known_column(table: &str, known: &HashSet<&str>, col: &str) -> Result<()> {
     validate_identifier(col)?;
     if !known.contains(col) {
@@ -265,7 +279,7 @@ pub(crate) fn get_row(conn: &Connection, table: &str, id: &Value) -> Result<Row>
     let out_cols: Vec<String> = (0..stmt.column_count())
         .map(|i| stmt.column_name(i).unwrap_or("").to_string())
         .collect();
-    let param = json_to_sql(id)?;
+    let param = id_to_sql(&columns, &pk, id)?;
     stmt.query_row([param], |row| row_from_sqlite(row, &out_cols))
         .optional()?
         .ok_or(Error::NotFound)
@@ -289,7 +303,7 @@ pub(crate) fn update_row(conn: &Connection, table: &str, id: &Value, patch: &Row
         sets.push(format!("{} = ?{}", quote_ident(col), idx + 1));
         params.push(json_to_sql(val)?);
     }
-    params.push(json_to_sql(id)?);
+    params.push(id_to_sql(&columns, &pk, id)?);
 
     let sql = format!(
         "UPDATE {} SET {} WHERE {} = ?{} RETURNING *",
@@ -317,7 +331,7 @@ pub(crate) fn delete_row(conn: &Connection, table: &str, id: &Value) -> Result<(
         quote_ident(table),
         quote_ident(&pk)
     );
-    let param = json_to_sql(id)?;
+    let param = id_to_sql(&columns, &pk, id)?;
     let affected = conn.execute(&sql, [param])?;
     if affected == 0 {
         return Err(Error::NotFound);

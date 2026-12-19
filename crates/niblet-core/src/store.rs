@@ -1,17 +1,21 @@
+use std::collections::HashMap;
+use std::fmt;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::api_keys::{self, ApiKeyInfo, ApiKeyScope, MintedApiKey};
 use crate::error::{Error, Result};
 use crate::events::{self, Event, EventQuery, NewEvent};
 use crate::now_rfc3339;
-use crate::query::{self, QueryResult};
+use crate::query::{self, QueryResult, ReadSqlOptions};
 use crate::rows::{self, Row, RowQuery};
 use crate::schema::{
     self, CURRENT_SCHEMA_VERSION, ColumnDef, DB_FILE, TableDef, TableInfo, open_rw_connection,
@@ -34,16 +38,58 @@ pub struct DocSummary {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DbFileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(not(unix))]
+    len: u64,
+}
+
+impl DbFileIdentity {
+    fn from_metadata(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self { len: meta.len() }
+        }
+    }
+}
+
+struct CachedDoc {
+    doc: Arc<SmartDoc>,
+    identity: DbFileIdentity,
+}
+
+#[derive(Clone)]
 pub struct Store {
     root: PathBuf,
+    cache: Arc<RwLock<HashMap<String, CachedDoc>>>,
+}
+
+impl fmt::Debug for Store {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Store").field("root", &self.root).finish()
+    }
 }
 
 impl Store {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
         fs::create_dir_all(&root)?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            cache: Arc::new(RwLock::new(HashMap::new())),
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -57,7 +103,7 @@ impl Store {
         let doc_dir = self.root.join(slug);
         match fs::create_dir(&doc_dir) {
             Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 return Err(Error::DocAlreadyExists(slug.to_string()));
             }
             Err(e) => return Err(Error::Io(e)),
@@ -74,49 +120,58 @@ impl Store {
 
     pub fn open_doc(&self, slug: &str) -> Result<SmartDoc> {
         validate_slug(slug)?;
-        let doc_dir = self.root.join(slug);
+        let (doc_dir, db_path, _) = self.stat_doc_db(slug)?;
+        open_doc_at(slug, doc_dir, db_path)
+    }
 
-        let dir_meta = match fs::symlink_metadata(&doc_dir) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Error::DocNotFound(slug.to_string()));
+    pub fn open_cached(&self, slug: &str) -> Result<Arc<SmartDoc>> {
+        validate_slug(slug)?;
+        let (doc_dir, db_path, identity) = match self.stat_doc_db(slug) {
+            Ok(found) => found,
+            Err(Error::DocNotFound(missing)) => {
+                let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
+                cache.remove(slug);
+                return Err(Error::DocNotFound(missing));
             }
-            Err(e) => return Err(Error::Io(e)),
+            Err(err) => return Err(err),
         };
-        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
-            return Err(Error::DocNotFound(slug.to_string()));
+
+        {
+            let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = cache.get(slug)
+                && entry.identity == identity
+            {
+                return Ok(Arc::clone(&entry.doc));
+            }
         }
 
-        let db_path = doc_dir.join(DB_FILE);
-        let db_meta = match fs::symlink_metadata(&db_path) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Error::DocNotFound(slug.to_string()));
-            }
-            Err(e) => return Err(Error::Io(e)),
-        };
-        if db_meta.file_type().is_symlink() || !db_meta.is_file() {
-            return Err(Error::DocNotFound(slug.to_string()));
+        let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.get(slug)
+            && entry.identity == identity
+        {
+            return Ok(Arc::clone(&entry.doc));
         }
 
-        let conn = open_rw_connection(&db_path)?;
-        let doc = SmartDoc {
-            slug: slug.to_string(),
-            dir: doc_dir,
-            db_path,
-            conn: Mutex::new(conn),
-        };
-        doc.metadata()?;
+        let doc = Arc::new(open_doc_at(slug, doc_dir, db_path)?);
+        cache.insert(
+            slug.to_string(),
+            CachedDoc {
+                doc: Arc::clone(&doc),
+                identity,
+            },
+        );
         Ok(doc)
     }
 
     pub fn list_docs(&self) -> Result<Vec<DocSummary>> {
-        if !self.root.exists() {
-            return Ok(Vec::new());
-        }
+        let entries = match fs::read_dir(&self.root) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(Error::Io(e)),
+        };
 
         let mut summaries = Vec::new();
-        for entry in fs::read_dir(&self.root)? {
+        for entry in entries {
             let entry = entry?;
             let file_type = entry.file_type()?;
             if file_type.is_symlink() || !file_type.is_dir() {
@@ -128,14 +183,7 @@ impl Store {
             if validate_slug(&name).is_err() {
                 continue;
             }
-            let db_path = entry.path().join(DB_FILE);
-            if !db_path.is_file() {
-                continue;
-            }
-            let Ok(doc) = self.open_doc(&name) else {
-                continue;
-            };
-            if let Ok(summary) = doc.metadata() {
+            if let Some(summary) = inspect_doc_summary_ro(&entry.path(), &name)? {
                 summaries.push(summary);
             }
         }
@@ -146,10 +194,13 @@ impl Store {
 
     pub fn delete_doc(&self, slug: &str) -> Result<()> {
         validate_slug(slug)?;
+        let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
+        drop(cache.remove(slug));
+
         let doc_dir = self.root.join(slug);
         let meta = match fs::symlink_metadata(&doc_dir) {
             Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(e) if e.kind() == ErrorKind::NotFound => {
                 return Err(Error::DocNotFound(slug.to_string()));
             }
             Err(e) => return Err(Error::Io(e)),
@@ -159,6 +210,34 @@ impl Store {
         }
         fs::remove_dir_all(&doc_dir)?;
         Ok(())
+    }
+
+    fn stat_doc_db(&self, slug: &str) -> Result<(PathBuf, PathBuf, DbFileIdentity)> {
+        let doc_dir = self.root.join(slug);
+        let dir_meta = match fs::symlink_metadata(&doc_dir) {
+            Ok(m) => m,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err(Error::DocNotFound(slug.to_string()));
+            }
+            Err(e) => return Err(Error::Io(e)),
+        };
+        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+            return Err(Error::DocNotFound(slug.to_string()));
+        }
+
+        let db_path = doc_dir.join(DB_FILE);
+        let db_meta = match fs::symlink_metadata(&db_path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err(Error::DocNotFound(slug.to_string()));
+            }
+            Err(e) => return Err(Error::Io(e)),
+        };
+        if db_meta.file_type().is_symlink() || !db_meta.is_file() {
+            return Err(Error::DocNotFound(slug.to_string()));
+        }
+
+        Ok((doc_dir, db_path, DbFileIdentity::from_metadata(&db_meta)))
     }
 }
 
@@ -188,26 +267,7 @@ impl SmartDoc {
 
     pub fn metadata(&self) -> Result<DocSummary> {
         let conn = self.lock_conn();
-        let meta = conn
-            .query_row(
-                "SELECT id, slug, title, description, schema_version, created_at, updated_at \
-                 FROM _niblet_meta WHERE slug = ?1",
-                [&self.slug],
-                |row| {
-                    Ok(DocSummary {
-                        id: row.get(0)?,
-                        slug: row.get(1)?,
-                        title: row.get(2)?,
-                        description: row.get(3)?,
-                        schema_version: row.get(4)?,
-                        created_at: row.get(5)?,
-                        updated_at: row.get(6)?,
-                    })
-                },
-            )
-            .optional()?;
-
-        meta.ok_or_else(|| Error::DocNotFound(self.slug.clone()))
+        query_doc_summary(&conn, &self.slug)?.ok_or_else(|| Error::DocNotFound(self.slug.clone()))
     }
 
     pub fn schema_version(&self) -> Result<u32> {
@@ -352,6 +412,141 @@ impl SmartDoc {
         timeout: Duration,
     ) -> Result<QueryResult> {
         query::read_sql_with_timeout(&self.db_path, sql, max_rows, timeout)
+    }
+
+    pub fn read_sql_with_params(
+        &self,
+        sql: &str,
+        params: &[Value],
+        max_rows: Option<usize>,
+        timeout: Duration,
+    ) -> Result<QueryResult> {
+        query::read_sql_with_params(&self.db_path, sql, params, max_rows, timeout)
+    }
+
+    pub fn read_sql_with_options(
+        &self,
+        sql: &str,
+        params: &[Value],
+        options: ReadSqlOptions,
+    ) -> Result<QueryResult> {
+        query::read_sql_with_options(&self.db_path, sql, params, options)
+    }
+
+    pub fn mint_api_key(&self, name: &str, scopes: &[ApiKeyScope]) -> Result<MintedApiKey> {
+        let conn = self.lock_conn();
+        api_keys::mint_api_key(&conn, name, scopes)
+    }
+
+    pub fn list_api_keys(&self) -> Result<Vec<ApiKeyInfo>> {
+        let conn = self.lock_conn();
+        api_keys::list_api_keys(&conn)
+    }
+
+    pub fn revoke_api_key(&self, id: &str) -> Result<ApiKeyInfo> {
+        let conn = self.lock_conn();
+        api_keys::revoke_api_key(&conn, id)
+    }
+
+    pub fn verify_api_key(&self, token: &str) -> Result<ApiKeyInfo> {
+        let conn = self.lock_conn();
+        api_keys::verify_api_key(&conn, token)
+    }
+}
+
+fn open_doc_at(slug: &str, doc_dir: PathBuf, db_path: PathBuf) -> Result<SmartDoc> {
+    let conn = open_rw_connection(&db_path)?;
+    let doc = SmartDoc {
+        slug: slug.to_string(),
+        dir: doc_dir,
+        db_path,
+        conn: Mutex::new(conn),
+    };
+    doc.metadata()?;
+    Ok(doc)
+}
+
+fn query_doc_summary(conn: &Connection, slug: &str) -> rusqlite::Result<Option<DocSummary>> {
+    conn.query_row(
+        "SELECT id, slug, title, description, schema_version, created_at, updated_at \
+         FROM _niblet_meta WHERE slug = ?1",
+        [slug],
+        |row| {
+            Ok(DocSummary {
+                id: row.get(0)?,
+                slug: row.get(1)?,
+                title: row.get(2)?,
+                description: row.get(3)?,
+                schema_version: row.get(4)?,
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
+            })
+        },
+    )
+    .optional()
+}
+
+fn inspect_doc_summary_ro(doc_dir: &Path, expected_slug: &str) -> Result<Option<DocSummary>> {
+    let db_path = doc_dir.join(DB_FILE);
+    let db_meta = match fs::symlink_metadata(&db_path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::Io(e)),
+    };
+    if db_meta.file_type().is_symlink() || !db_meta.is_file() {
+        return Ok(None);
+    }
+
+    match fs::File::open(&db_path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Error::Io(e)),
+    }
+
+    let conn = match Connection::open_with_flags(
+        &db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) {
+        Ok(c) => c,
+        Err(e) if is_skippable_inspect_error(&e) => return Ok(None),
+        Err(e) => return Err(Error::Sqlite(e)),
+    };
+
+    if let Err(e) = conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA query_only = ON;") {
+        if is_skippable_inspect_error(&e) {
+            return Ok(None);
+        }
+        return Err(Error::Sqlite(e));
+    }
+
+    match query_doc_summary(&conn, expected_slug) {
+        Ok(summary) => Ok(summary),
+        Err(e) if is_skippable_inspect_error(&e) => Ok(None),
+        Err(e) => Err(Error::Sqlite(e)),
+    }
+}
+
+fn is_skippable_inspect_error(err: &rusqlite::Error) -> bool {
+    let is_missing_schema = |m: &str| {
+        m.contains("no such table")
+            || m.contains("no such column")
+            || m.contains("file is not a database")
+            || m.contains("malformed")
+    };
+    match err {
+        rusqlite::Error::SqliteFailure(sqlite_err, msg) => match sqlite_err.code {
+            ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt | ErrorCode::SchemaChanged => true,
+            ErrorCode::Unknown => msg.as_deref().is_some_and(is_missing_schema),
+            _ => false,
+        },
+        rusqlite::Error::SqlInputError { error, msg, .. } => {
+            matches!(
+                error.code,
+                ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt | ErrorCode::SchemaChanged
+            ) || is_missing_schema(msg)
+        }
+        rusqlite::Error::InvalidColumnType(..) | rusqlite::Error::QueryReturnedNoRows => true,
+        _ => false,
     }
 }
 
