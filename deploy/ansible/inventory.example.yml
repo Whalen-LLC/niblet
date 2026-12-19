@@ -1,0 +1,10 @@
+all:
+  vars:
+    ansible_user: deploy
+  children:
+    test:
+      hosts:
+        pylon.tail9cb9ed.ts.net:
+    prod:
+      hosts:
+        niblet-prod.tail9cb9ed.ts.net:
