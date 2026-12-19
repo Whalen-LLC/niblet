@@ -34,6 +34,8 @@ pub struct EventQuery {
     pub source: Option<String>,
     pub limit: Option<usize>,
     pub offset: Option<usize>,
+    #[serde(default)]
+    pub descending: bool,
 }
 
 pub(crate) fn append_event(conn: &Connection, new: NewEvent) -> Result<Event> {
@@ -92,7 +94,11 @@ pub(crate) fn list_events(conn: &Connection, query: &EventQuery) -> Result<Vec<E
         sql.push_str(&conditions.join(" AND "));
     }
 
-    sql.push_str(" ORDER BY captured_at ASC, id ASC");
+    if query.descending {
+        sql.push_str(" ORDER BY captured_at DESC, id DESC");
+    } else {
+        sql.push_str(" ORDER BY captured_at ASC, id ASC");
+    }
 
     match (query.limit, query.offset) {
         (Some(limit), Some(offset)) => {

@@ -697,6 +697,7 @@ fn handle_list_events(store: &Store, args: Value) -> Result<String, String> {
         source: args.source,
         limit: Some(clamp_sql_rows(args.limit)),
         offset: args.offset,
+        descending: false,
     };
     let events = doc.list_events(&query).map_err(format_core_error)?;
     to_json_text(&json!({ "events": events }))

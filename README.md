@@ -24,11 +24,14 @@ deploy recipes).
 
 ```sh
 pnpm --dir web install --frozen-lockfile
-just dev     # run backend (:8787) + frontend (:5173) via hivemind on 0.0.0.0
+just dev     # run backend (:8787) + frontend (:5173) via hivemind on 127.0.0.1
 just check   # lockfile guard, formatting, lint, frontend typecheck
 just test    # Rust workspace tests
 just build   # release backend + production frontend build
 ```
+
+Local dev binds loopback (`127.0.0.1`) by default; for remote access, configure
+`NIBLET_ADMIN_TOKEN` instead of exposing insecure dev mode over the network.
 
 For deployments, copy `deploy/ansible/inventory.example.yml` to
 `deploy/ansible/inventory.yml` (gitignored) and use `just deploy-test [ref]` or

@@ -37,24 +37,24 @@ impl AuthContext {
 }
 
 #[derive(Debug)]
-struct ApiError {
+pub(crate) struct ApiError {
     status: StatusCode,
     message: String,
 }
 
 impl ApiError {
-    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, message: impl Into<String>) -> Self {
         Self {
             status,
             message: message.into(),
         }
     }
 
-    fn unauthorized(message: impl Into<String>) -> Self {
+    pub(crate) fn unauthorized(message: impl Into<String>) -> Self {
         Self::new(StatusCode::UNAUTHORIZED, message)
     }
 
-    fn internal(message: impl Into<String>) -> Self {
+    pub(crate) fn internal(message: impl Into<String>) -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, message)
     }
 }
@@ -94,6 +94,7 @@ impl From<Error> for ApiError {
             }
             Error::DocNotFound(_) => Self::new(StatusCode::NOT_FOUND, "smart doc not found"),
             Error::FileNotFound(_) => Self::new(StatusCode::NOT_FOUND, "file not found"),
+            Error::FileAlreadyExists(_) => Self::new(StatusCode::CONFLICT, "file already exists"),
             Error::TableAlreadyExists(_) => Self::new(StatusCode::CONFLICT, "table already exists"),
             Error::TableNotFound(_) => Self::new(StatusCode::NOT_FOUND, "table not found"),
             Error::ColumnNotFound(_, _) => Self::new(StatusCode::BAD_REQUEST, "column not found"),
@@ -134,7 +135,7 @@ impl From<Error> for ApiError {
     }
 }
 
-async fn run_blocking<T, F>(f: F) -> Result<T, ApiError>
+pub(crate) async fn run_blocking<T, F>(f: F) -> Result<T, ApiError>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, ApiError> + Send + 'static,
@@ -218,7 +219,7 @@ async fn bearer_auth(
     Ok(next.run(req).await)
 }
 
-fn extract_bearer_token(req: &Request) -> Option<String> {
+pub(crate) fn extract_bearer_token(req: &Request) -> Option<String> {
     let raw = req.headers().get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = raw.split_once(' ')?;
     if !scheme.eq_ignore_ascii_case("Bearer") {
@@ -239,8 +240,8 @@ async fn get_doc(Extension(auth): Extension<AuthContext>) -> Result<Json<DocSumm
 }
 
 #[derive(Serialize)]
-struct FilesResponse {
-    files: Vec<String>,
+pub(crate) struct FilesResponse {
+    pub(crate) files: Vec<String>,
 }
 
 async fn list_files(
@@ -258,9 +259,9 @@ struct FilePathParams {
 }
 
 #[derive(Serialize)]
-struct FileContentResponse {
-    path: String,
-    content: String,
+pub(crate) struct FileContentResponse {
+    pub(crate) path: String,
+    pub(crate) content: String,
 }
 
 async fn read_file(
@@ -279,14 +280,14 @@ async fn read_file(
 }
 
 #[derive(Deserialize)]
-struct WriteFileRequest {
-    content: String,
+pub(crate) struct WriteFileRequest {
+    pub(crate) content: String,
 }
 
 #[derive(Serialize)]
-struct WriteFileResponse {
-    path: String,
-    bytes: usize,
+pub(crate) struct WriteFileResponse {
+    pub(crate) path: String,
+    pub(crate) bytes: usize,
 }
 
 async fn write_file(
@@ -313,8 +314,8 @@ struct ListTablesQuery {
 }
 
 #[derive(Serialize)]
-struct TablesResponse {
-    tables: Vec<TableInfo>,
+pub(crate) struct TablesResponse {
+    pub(crate) tables: Vec<TableInfo>,
 }
 
 async fn list_tables(
@@ -389,17 +390,17 @@ async fn drop_table(
 }
 
 #[derive(Deserialize, Default)]
-struct QueryRowsParams {
-    order_by: Option<String>,
+pub(crate) struct QueryRowsParams {
+    pub(crate) order_by: Option<String>,
     #[serde(default)]
-    descending: bool,
-    limit: Option<usize>,
-    offset: Option<usize>,
+    pub(crate) descending: bool,
+    pub(crate) limit: Option<usize>,
+    pub(crate) offset: Option<usize>,
 }
 
 #[derive(Serialize)]
-struct RowsResponse {
-    rows: Vec<Row>,
+pub(crate) struct RowsResponse {
+    pub(crate) rows: Vec<Row>,
 }
 
 async fn query_rows(
@@ -475,12 +476,12 @@ async fn delete_row(
 }
 
 #[derive(Deserialize)]
-struct SqlRequest {
-    sql: String,
+pub(crate) struct SqlRequest {
+    pub(crate) sql: String,
     #[serde(default)]
-    params: Vec<Value>,
-    max_rows: Option<usize>,
-    timeout_ms: Option<u64>,
+    pub(crate) params: Vec<Value>,
+    pub(crate) max_rows: Option<usize>,
+    pub(crate) timeout_ms: Option<u64>,
 }
 
 async fn read_sql(
@@ -497,16 +498,18 @@ async fn read_sql(
 }
 
 #[derive(Deserialize, Default)]
-struct ListEventsParams {
-    subject: Option<String>,
-    source: Option<String>,
-    limit: Option<usize>,
-    offset: Option<usize>,
+pub(crate) struct ListEventsParams {
+    pub(crate) subject: Option<String>,
+    pub(crate) source: Option<String>,
+    pub(crate) limit: Option<usize>,
+    pub(crate) offset: Option<usize>,
+    #[serde(default)]
+    pub(crate) descending: Option<bool>,
 }
 
 #[derive(Serialize)]
-struct EventsResponse {
-    events: Vec<Event>,
+pub(crate) struct EventsResponse {
+    pub(crate) events: Vec<Event>,
 }
 
 async fn list_events(
@@ -520,6 +523,7 @@ async fn list_events(
         source: query.source,
         limit: Some(clamp_sql_rows(query.limit)),
         offset: query.offset,
+        descending: query.descending.unwrap_or(false),
     };
     let events = run_blocking(move || Ok(doc.list_events(&event_query)?)).await?;
     Ok(Json(EventsResponse { events }))
@@ -536,8 +540,8 @@ async fn append_event(
 }
 
 #[derive(Serialize)]
-struct WakeupsResponse {
-    wakeups: Vec<Wakeup>,
+pub(crate) struct WakeupsResponse {
+    pub(crate) wakeups: Vec<Wakeup>,
 }
 
 async fn list_wakeups(
@@ -590,8 +594,8 @@ async fn delete_wakeup(
 }
 
 #[derive(Serialize)]
-struct KeysResponse {
-    keys: Vec<ApiKeyInfo>,
+pub(crate) struct KeysResponse {
+    pub(crate) keys: Vec<ApiKeyInfo>,
 }
 
 async fn list_keys(
@@ -604,9 +608,9 @@ async fn list_keys(
 }
 
 #[derive(Deserialize)]
-struct MintKeyRequest {
-    name: String,
-    scopes: Vec<ApiKeyScope>,
+pub(crate) struct MintKeyRequest {
+    pub(crate) name: String,
+    pub(crate) scopes: Vec<ApiKeyScope>,
 }
 
 async fn mint_key(

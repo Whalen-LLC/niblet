@@ -29,6 +29,9 @@ pub enum Error {
     #[error("file '{0}' not found")]
     FileNotFound(String),
 
+    #[error("file '{0}' already exists")]
+    FileAlreadyExists(String),
+
     #[error("table '{0}' already exists")]
     TableAlreadyExists(String),
 
