@@ -4,6 +4,7 @@ members = [
     "crates/niblet-core",
     "crates/niblet-server",
     "crates/niblet-mcp",
+    "examples/coflect",
 ]
 
 [workspace.package]

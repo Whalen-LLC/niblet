@@ -1,0 +1,33 @@
+# Blood Pressure
+
+> Personal blood pressure log fed by Coflect text and voice notes.
+
+## Sample Summary
+
+_Static snapshot of the seeded data; run the analytics query below for live totals._
+
+- **Readings logged:** 2
+- **Average systolic / diastolic:** `130.5 / 79.0 mmHg`
+- **Latest reading:** `128/82 mmHg` (pulse `70 bpm`)
+
+## Recent Readings
+
+- `2026-12-18T14:10:00Z` — **133 / 76 mmHg** (source: `text`, `"blood pressure 133 over 76"`)
+- `2026-12-19T08:05:00Z` — **128 / 82 mmHg**, pulse **70 bpm** (source: `voice`, `"bp 128/82 pulse 70"`)
+
+---
+
+## Analytics Query
+
+```sql
+SELECT
+  COUNT(*) AS reading_count,
+  ROUND(AVG(systolic), 1) AS avg_systolic,
+  ROUND(AVG(diastolic), 1) AS avg_diastolic,
+  ROUND(AVG(pulse), 1) AS avg_pulse
+FROM readings
+```
+
+## Wake-Ups
+
+- `weekly-bp-check` (`0 9 * * 1`) — Ping if no reading has been logged in 7 days.

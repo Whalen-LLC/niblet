@@ -8,6 +8,10 @@ default:
 dev:
     hivemind Procfile.dev
 
+# Seed the Coflect reference example smart docs
+seed-coflect *args:
+    cargo run -p coflect-example --bin coflect-seed -- {{args}}
+
 # Run lockfile guard, formatting, lint, and frontend typecheck
 check:
     cargo metadata --locked --format-version 1 >/dev/null
