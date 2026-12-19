@@ -1,0 +1,8 @@
+[package]
+name = "niblet-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+niblet-core = { path = "../niblet-core" }
