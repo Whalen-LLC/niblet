@@ -1,5 +1,5 @@
 use niblet_core::{
-    ApiKeyScope, ColumnDef, Error, EventQuery, MAX_SQL_ROWS, MAX_SQL_TIMEOUT_MS,
+    ApiKeyScope, ColumnDef, Error, EventQuery, MAX_LEASE_SECONDS, MAX_SQL_ROWS, MAX_SQL_TIMEOUT_MS,
     MAX_WAKEUP_RUNS_LIMIT, NewEvent, NewWakeup, ReadSqlOptions, Row, RowFilter, RowQuery, Store,
     TableDef, UpdateWakeup, clamp_sql_rows,
 };
@@ -325,40 +325,37 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         tool_spec(
             "list_due_wakeups",
-            "Reap expired leases and list enabled wake-ups due at or before now.",
+            "Reap expired leases and list enabled wake-ups due at or before the current server time.",
             json!({
                 "type": "object",
                 "properties": {
-                    "slug": { "type": "string" },
-                    "now": { "type": "string" }
+                    "slug": { "type": "string" }
                 },
                 "required": ["slug"]
             }),
         ),
         tool_spec(
             "claim_wakeup_run",
-            "Claim a lease on a wake-up and start a tracked run.",
+            "Claim a lease on a due wake-up and start a tracked run.",
             json!({
                 "type": "object",
                 "properties": {
                     "slug": { "type": "string" },
                     "wakeup_id": { "type": "string" },
-                    "lease_seconds": { "type": "integer", "minimum": 1 },
-                    "now": { "type": "string" }
+                    "lease_seconds": { "type": "integer", "minimum": 1, "maximum": MAX_LEASE_SECONDS }
                 },
                 "required": ["slug", "wakeup_id", "lease_seconds"]
             }),
         ),
         tool_spec(
             "complete_wakeup_run",
-            "Mark a running wake-up run as succeeded and optionally set its next_run_at.",
+            "Mark a running wake-up run as succeeded and set next_run_at (required for cron wake-ups; optional or null to pause dynamic wake-ups).",
             json!({
                 "type": "object",
                 "properties": {
                     "slug": { "type": "string" },
                     "run_id": { "type": "string" },
-                    "next_run_at": { "type": ["string", "null"] },
-                    "now": { "type": "string" }
+                    "next_run_at": { "type": ["string", "null"] }
                 },
                 "required": ["slug", "run_id"]
             }),
@@ -372,8 +369,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "slug": { "type": "string" },
                     "run_id": { "type": "string" },
                     "error": { "type": "string" },
-                    "retry_at": { "type": ["string", "null"] },
-                    "now": { "type": "string" }
+                    "retry_at": { "type": ["string", "null"] }
                 },
                 "required": ["slug", "run_id", "error"]
             }),
@@ -831,18 +827,10 @@ fn handle_delete_wakeup(store: &Store, args: Value) -> Result<String, String> {
     to_json_text(&json!({ "deleted": true }))
 }
 
-#[derive(Deserialize)]
-struct ListDueWakeupsArgs {
-    slug: String,
-    now: Option<String>,
-}
-
 fn handle_list_due_wakeups(store: &Store, args: Value) -> Result<String, String> {
-    let args: ListDueWakeupsArgs = parse_args(args)?;
+    let args: SlugArgs = parse_args(args)?;
     let doc = store.open_cached(&args.slug).map_err(format_core_error)?;
-    let wakeups = doc
-        .list_due_wakeups(args.now.as_deref())
-        .map_err(format_core_error)?;
+    let wakeups = doc.list_due_wakeups(None).map_err(format_core_error)?;
     to_json_text(&json!({ "wakeups": wakeups }))
 }
 
@@ -851,14 +839,13 @@ struct ClaimWakeupRunArgs {
     slug: String,
     wakeup_id: String,
     lease_seconds: i64,
-    now: Option<String>,
 }
 
 fn handle_claim_wakeup_run(store: &Store, args: Value) -> Result<String, String> {
     let args: ClaimWakeupRunArgs = parse_args(args)?;
     let doc = store.open_cached(&args.slug).map_err(format_core_error)?;
     let run = doc
-        .claim_wakeup_run(&args.wakeup_id, args.lease_seconds, args.now.as_deref())
+        .claim_wakeup_run(&args.wakeup_id, args.lease_seconds, None)
         .map_err(format_core_error)?;
     to_json_text(&run)
 }
@@ -868,18 +855,13 @@ struct CompleteWakeupRunArgs {
     slug: String,
     run_id: String,
     next_run_at: Option<String>,
-    now: Option<String>,
 }
 
 fn handle_complete_wakeup_run(store: &Store, args: Value) -> Result<String, String> {
     let args: CompleteWakeupRunArgs = parse_args(args)?;
     let doc = store.open_cached(&args.slug).map_err(format_core_error)?;
     let run = doc
-        .complete_wakeup_run(
-            &args.run_id,
-            args.next_run_at.as_deref(),
-            args.now.as_deref(),
-        )
+        .complete_wakeup_run(&args.run_id, args.next_run_at.as_deref(), None)
         .map_err(format_core_error)?;
     to_json_text(&run)
 }
@@ -890,19 +872,13 @@ struct FailWakeupRunArgs {
     run_id: String,
     error: String,
     retry_at: Option<String>,
-    now: Option<String>,
 }
 
 fn handle_fail_wakeup_run(store: &Store, args: Value) -> Result<String, String> {
     let args: FailWakeupRunArgs = parse_args(args)?;
     let doc = store.open_cached(&args.slug).map_err(format_core_error)?;
     let run = doc
-        .fail_wakeup_run(
-            &args.run_id,
-            &args.error,
-            args.retry_at.as_deref(),
-            args.now.as_deref(),
-        )
+        .fail_wakeup_run(&args.run_id, &args.error, args.retry_at.as_deref(), None)
         .map_err(format_core_error)?;
     to_json_text(&run)
 }

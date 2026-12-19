@@ -87,6 +87,7 @@ export function WakeupsEventsTab(props: {
   createEffect(
     () => ({ slug: slug(), token: token() }),
     () => {
+      setWakeups([]);
       setFormMode("closed");
       setEditingId(null);
       setEditingInitialNextRun("");

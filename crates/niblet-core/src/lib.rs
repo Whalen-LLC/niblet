@@ -27,8 +27,8 @@ pub use validate::{
     validate_user_table_name,
 };
 pub use wakeups::{
-    DEFAULT_MAX_RETRIES, DEFAULT_WAKEUP_RUNS_LIMIT, MAX_WAKEUP_RUNS_LIMIT, NewWakeup, ScheduleKind,
-    UpdateWakeup, Wakeup, WakeupRun, WakeupRunStatus,
+    DEFAULT_MAX_RETRIES, DEFAULT_WAKEUP_RUNS_LIMIT, MAX_LEASE_SECONDS, MAX_WAKEUP_RUNS_LIMIT,
+    NewWakeup, ScheduleKind, UpdateWakeup, Wakeup, WakeupRun, WakeupRunStatus,
 };
 
 pub const APP_NAME: &str = "niblet";

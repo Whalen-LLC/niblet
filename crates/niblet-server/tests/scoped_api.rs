@@ -703,7 +703,7 @@ async fn scoped_dynamic_wakeups_lifecycle_scopes_and_conflicts() {
             "name": "ai-agent-loop",
             "schedule_kind": "dynamic",
             "directive_text": "Decide next wakeup",
-            "next_run_at": "2026-12-20T12:00:00Z",
+            "next_run_at": "2020-01-01T12:00:00Z",
             "max_retries": 2
         })),
     )
@@ -716,8 +716,18 @@ async fn scoped_dynamic_wakeups_lifecycle_scopes_and_conflicts() {
     let (status, _) = send(
         &app,
         Method::GET,
-        "/api/v1/docs/runner/wakeups/due?now=2026-12-20T12:00:00Z",
-        w_tok,
+        "/api/v1/docs/runner/wakeups/due",
+        rw_tok,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        "/api/v1/docs/runner/wakeups/due",
+        r_tok,
         None,
     )
     .await;
@@ -725,9 +735,9 @@ async fn scoped_dynamic_wakeups_lifecycle_scopes_and_conflicts() {
 
     let (status, due) = send(
         &app,
-        Method::GET,
-        "/api/v1/docs/runner/wakeups/due?now=2026-12-20T12:00:00Z",
-        r_tok,
+        Method::POST,
+        "/api/v1/docs/runner/wakeups/due",
+        w_tok,
         None,
     )
     .await;
@@ -740,17 +750,27 @@ async fn scoped_dynamic_wakeups_lifecycle_scopes_and_conflicts() {
         Method::POST,
         &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/claim"),
         r_tok,
-        Some(json!({ "lease_seconds": 60, "now": "2026-12-20T12:00:01Z" })),
+        Some(json!({ "lease_seconds": 60 })),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/claim"),
+        w_tok,
+        Some(json!({ "lease_seconds": i64::MAX })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let (status, run1) = send(
         &app,
         Method::POST,
         &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/claim"),
         w_tok,
-        Some(json!({ "lease_seconds": 60, "now": "2026-12-20T12:00:01Z" })),
+        Some(json!({ "lease_seconds": 60 })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -763,7 +783,17 @@ async fn scoped_dynamic_wakeups_lifecycle_scopes_and_conflicts() {
         Method::POST,
         &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/claim"),
         w_tok,
-        Some(json!({ "lease_seconds": 60, "now": "2026-12-20T12:00:10Z" })),
+        Some(json!({ "lease_seconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, _) = send(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/docs/runner/wakeups/{wakeup_id}"),
+        w_tok,
+        Some(json!({ "next_run_at": "2099-01-01T00:00:00Z" })),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -785,8 +815,7 @@ async fn scoped_dynamic_wakeups_lifecycle_scopes_and_conflicts() {
         w_tok,
         Some(json!({
             "error": "transient error",
-            "retry_at": "2026-12-20T12:05:00Z",
-            "now": "2026-12-20T12:00:15Z"
+            "retry_at": "2020-01-01T12:05:00Z"
         })),
     )
     .await;
@@ -798,7 +827,7 @@ async fn scoped_dynamic_wakeups_lifecycle_scopes_and_conflicts() {
         Method::POST,
         &format!("/api/v1/docs/runner/wakeup-runs/{run1_id}/complete"),
         w_tok,
-        Some(json!({ "now": "2026-12-20T12:00:20Z" })),
+        Some(json!({})),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -808,7 +837,7 @@ async fn scoped_dynamic_wakeups_lifecycle_scopes_and_conflicts() {
         Method::POST,
         &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/claim"),
         rw_tok,
-        Some(json!({ "lease_seconds": 60, "now": "2026-12-20T12:05:00Z" })),
+        Some(json!({ "lease_seconds": 60 })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -821,14 +850,71 @@ async fn scoped_dynamic_wakeups_lifecycle_scopes_and_conflicts() {
         &format!("/api/v1/docs/runner/wakeup-runs/{run2_id}/complete"),
         rw_tok,
         Some(json!({
-            "next_run_at": "2026-12-21T09:00:00Z",
-            "now": "2026-12-20T12:05:10Z"
+            "next_run_at": "2099-01-01T09:00:00Z"
         })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(completed["status"], "succeeded");
-    assert_eq!(completed["next_run_at_set"], "2026-12-21T09:00:00.000Z");
+    assert_eq!(completed["next_run_at_set"], "2099-01-01T09:00:00.000Z");
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeups/{wakeup_id}/claim"),
+        w_tok,
+        Some(json!({ "lease_seconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, cron_w) = send(
+        &app,
+        Method::POST,
+        "/api/v1/docs/runner/wakeups",
+        w_tok,
+        Some(json!({
+            "name": "cron-job",
+            "schedule_kind": "cron",
+            "schedule": "0 9 * * *",
+            "directive_text": "Daily cron",
+            "next_run_at": "2020-01-01T09:00:00Z"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let cron_id = cron_w["id"].as_str().unwrap().to_string();
+
+    let (status, cron_run) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeups/{cron_id}/claim"),
+        w_tok,
+        Some(json!({ "lease_seconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let cron_run_id = cron_run["id"].as_str().unwrap().to_string();
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeup-runs/{cron_run_id}/complete"),
+        w_tok,
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/docs/runner/wakeup-runs/{cron_run_id}/complete"),
+        w_tok,
+        Some(json!({ "next_run_at": "2099-01-02T09:00:00Z" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 
     let (status, _) = send(
         &app,

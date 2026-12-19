@@ -830,7 +830,7 @@ async fn admin_dynamic_wakeup_lifecycle_and_runs_table_inspection() {
             "name": "check-reminders",
             "schedule_kind": "dynamic",
             "directive_text": "Check reminders and reschedule",
-            "next_run_at": "2026-12-20T09:00:00Z",
+            "next_run_at": "2020-01-01T09:00:00Z",
             "max_retries": 2
         })),
     )
@@ -838,10 +838,20 @@ async fn admin_dynamic_wakeup_lifecycle_and_runs_table_inspection() {
     assert_eq!(status, StatusCode::CREATED);
     let wakeup_id = wakeup["id"].as_str().unwrap().to_string();
 
-    let (status, due) = send(
+    let (status, _) = send(
         &app,
         Method::GET,
-        "/api/v1/admin/docs/ops/wakeups/due?now=2026-12-20T09:00:00Z",
+        "/api/v1/admin/docs/ops/wakeups/due",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+
+    let (status, due) = send(
+        &app,
+        Method::POST,
+        "/api/v1/admin/docs/ops/wakeups/due",
         None,
         None,
     )
@@ -854,7 +864,7 @@ async fn admin_dynamic_wakeup_lifecycle_and_runs_table_inspection() {
         Method::POST,
         &format!("/api/v1/admin/docs/ops/wakeups/{wakeup_id}/claim"),
         None,
-        Some(json!({ "lease_seconds": 30, "now": "2026-12-20T09:00:05Z" })),
+        Some(json!({ "lease_seconds": 30 })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -865,7 +875,7 @@ async fn admin_dynamic_wakeup_lifecycle_and_runs_table_inspection() {
         Method::POST,
         &format!("/api/v1/admin/docs/ops/wakeups/{wakeup_id}/claim"),
         None,
-        Some(json!({ "lease_seconds": 30, "now": "2026-12-20T09:00:10Z" })),
+        Some(json!({ "lease_seconds": 30 })),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -877,8 +887,7 @@ async fn admin_dynamic_wakeup_lifecycle_and_runs_table_inspection() {
         None,
         Some(json!({
             "error": "network hiccup",
-            "retry_at": "2026-12-20T09:02:00Z",
-            "now": "2026-12-20T09:00:15Z"
+            "retry_at": "2020-01-01T09:02:00Z"
         })),
     )
     .await;
@@ -890,7 +899,7 @@ async fn admin_dynamic_wakeup_lifecycle_and_runs_table_inspection() {
         Method::POST,
         &format!("/api/v1/admin/docs/ops/wakeups/{wakeup_id}/claim"),
         None,
-        Some(json!({ "lease_seconds": 60, "now": "2026-12-20T09:02:00Z" })),
+        Some(json!({ "lease_seconds": 60 })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -902,13 +911,33 @@ async fn admin_dynamic_wakeup_lifecycle_and_runs_table_inspection() {
         &format!("/api/v1/admin/docs/ops/wakeup-runs/{run2_id}/complete"),
         None,
         Some(json!({
-            "next_run_at": "2026-12-20T18:00:00Z",
-            "now": "2026-12-20T09:02:05Z"
+            "next_run_at": "2099-01-01T18:00:00Z"
         })),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(completed["status"], "succeeded");
+
+    let (status, due_after) = send(
+        &app,
+        Method::POST,
+        "/api/v1/admin/docs/ops/wakeups/due",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(due_after["wakeups"].as_array().unwrap().is_empty());
+
+    let (status, _) = send(
+        &app,
+        Method::POST,
+        &format!("/api/v1/admin/docs/ops/wakeups/{wakeup_id}/claim"),
+        None,
+        Some(json!({ "lease_seconds": 60 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
 
     let (status, runs) = send(
         &app,

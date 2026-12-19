@@ -456,6 +456,34 @@ fn mcp_dynamic_wakeup_lifecycle_and_retry_tools() {
     let store = Store::open(dir.path()).unwrap();
     let server = McpServer::new(store);
 
+    let tools_resp = run_messages(
+        &server,
+        &[json!({ "jsonrpc": "2.0", "id": 0, "method": "tools/list", "params": {} })],
+    );
+    let tools = tools_resp[0]["result"]["tools"].as_array().unwrap();
+    for name in [
+        "list_due_wakeups",
+        "claim_wakeup_run",
+        "complete_wakeup_run",
+        "fail_wakeup_run",
+    ] {
+        let spec = tools.iter().find(|t| t["name"] == name).unwrap();
+        assert!(
+            spec["inputSchema"]["properties"].get("now").is_none(),
+            "tool {name} must not expose caller-supplied now"
+        );
+    }
+    let complete_spec = tools
+        .iter()
+        .find(|t| t["name"] == "complete_wakeup_run")
+        .unwrap();
+    assert!(
+        complete_spec["description"]
+            .as_str()
+            .unwrap()
+            .contains("cron")
+    );
+
     let _ = parse_tool_ok(&call_tool(
         &server,
         1,
@@ -486,7 +514,7 @@ fn mcp_dynamic_wakeup_lifecycle_and_retry_tools() {
             "name": "adaptive-check",
             "schedule_kind": "dynamic",
             "directive_text": "Check status and set next_run_at",
-            "next_run_at": "2026-12-20T10:00:00Z",
+            "next_run_at": "2020-01-01T10:00:00Z",
             "max_retries": 2
         }),
     ));
@@ -499,7 +527,7 @@ fn mcp_dynamic_wakeup_lifecycle_and_retry_tools() {
         &server,
         4,
         "list_due_wakeups",
-        json!({ "slug": "scheduler", "now": "2026-12-20T10:00:00Z" }),
+        json!({ "slug": "scheduler" }),
     ));
     assert_eq!(due["wakeups"].as_array().unwrap().len(), 1);
     assert_eq!(due["wakeups"][0]["id"], wakeup_id);
@@ -511,8 +539,7 @@ fn mcp_dynamic_wakeup_lifecycle_and_retry_tools() {
         json!({
             "slug": "scheduler",
             "wakeup_id": wakeup_id,
-            "lease_seconds": 60,
-            "now": "2026-12-20T10:00:05Z"
+            "lease_seconds": 60
         }),
     ));
     let run1_id = run1["id"].as_str().unwrap().to_string();
@@ -526,8 +553,7 @@ fn mcp_dynamic_wakeup_lifecycle_and_retry_tools() {
         json!({
             "slug": "scheduler",
             "wakeup_id": wakeup_id,
-            "lease_seconds": 60,
-            "now": "2026-12-20T10:00:10Z"
+            "lease_seconds": 60
         }),
     );
     assert_eq!(double_claim["result"]["isError"], true);
@@ -540,12 +566,11 @@ fn mcp_dynamic_wakeup_lifecycle_and_retry_tools() {
             "slug": "scheduler",
             "run_id": run1_id,
             "error": "rate limited",
-            "retry_at": "2026-12-20T10:05:00Z",
-            "now": "2026-12-20T10:00:20Z"
+            "retry_at": "2020-01-01T10:05:00Z"
         }),
     ));
     assert_eq!(failed["status"], "failed");
-    assert_eq!(failed["next_run_at_set"], "2026-12-20T10:05:00.000Z");
+    assert_eq!(failed["next_run_at_set"], "2020-01-01T10:05:00.000Z");
 
     let run2 = parse_tool_ok(&call_tool(
         &server,
@@ -554,8 +579,7 @@ fn mcp_dynamic_wakeup_lifecycle_and_retry_tools() {
         json!({
             "slug": "scheduler",
             "wakeup_id": wakeup_id,
-            "lease_seconds": 60,
-            "now": "2026-12-20T10:05:00Z"
+            "lease_seconds": 60
         }),
     ));
     let run2_id = run2["id"].as_str().unwrap().to_string();
@@ -568,16 +592,27 @@ fn mcp_dynamic_wakeup_lifecycle_and_retry_tools() {
         json!({
             "slug": "scheduler",
             "run_id": run2_id,
-            "next_run_at": "2026-12-21T08:00:00Z",
-            "now": "2026-12-20T10:05:10Z"
+            "next_run_at": "2099-01-01T08:00:00Z"
         }),
     ));
     assert_eq!(completed["status"], "succeeded");
-    assert_eq!(completed["next_run_at_set"], "2026-12-21T08:00:00.000Z");
+    assert_eq!(completed["next_run_at_set"], "2099-01-01T08:00:00.000Z");
+
+    let claim_future = call_tool(
+        &server,
+        10,
+        "claim_wakeup_run",
+        json!({
+            "slug": "scheduler",
+            "wakeup_id": wakeup_id,
+            "lease_seconds": 60
+        }),
+    );
+    assert_eq!(claim_future["result"]["isError"], true);
 
     let runs = parse_tool_ok(&call_tool(
         &server,
-        10,
+        11,
         "list_wakeup_runs",
         json!({ "slug": "scheduler", "wakeup_id": wakeup_id, "limit": 10 }),
     ));
@@ -587,4 +622,53 @@ fn mcp_dynamic_wakeup_lifecycle_and_retry_tools() {
     assert_eq!(run_list[0]["status"], "succeeded");
     assert_eq!(run_list[1]["id"], run1_id);
     assert_eq!(run_list[1]["status"], "failed");
+
+    let cron = parse_tool_ok(&call_tool(
+        &server,
+        12,
+        "create_wakeup",
+        json!({
+            "slug": "scheduler",
+            "name": "daily-cron",
+            "schedule_kind": "cron",
+            "schedule": "0 9 * * *",
+            "directive_text": "Daily check",
+            "next_run_at": "2020-01-01T09:00:00Z"
+        }),
+    ));
+    let cron_id = cron["id"].as_str().unwrap().to_string();
+    let cron_run = parse_tool_ok(&call_tool(
+        &server,
+        13,
+        "claim_wakeup_run",
+        json!({
+            "slug": "scheduler",
+            "wakeup_id": cron_id,
+            "lease_seconds": 60
+        }),
+    ));
+    let cron_run_id = cron_run["id"].as_str().unwrap().to_string();
+
+    let missing_next = call_tool(
+        &server,
+        14,
+        "complete_wakeup_run",
+        json!({
+            "slug": "scheduler",
+            "run_id": cron_run_id
+        }),
+    );
+    assert_eq!(missing_next["result"]["isError"], true);
+
+    let cron_done = parse_tool_ok(&call_tool(
+        &server,
+        15,
+        "complete_wakeup_run",
+        json!({
+            "slug": "scheduler",
+            "run_id": cron_run_id,
+            "next_run_at": "2099-01-02T09:00:00Z"
+        }),
+    ));
+    assert_eq!(cron_done["status"], "succeeded");
 }

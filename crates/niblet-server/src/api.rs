@@ -181,7 +181,7 @@ pub(crate) fn scoped_routes(state: AppState) -> Router {
             "/api/v1/docs/{slug}/wakeups",
             get(list_wakeups).post(create_wakeup),
         )
-        .route("/api/v1/docs/{slug}/wakeups/due", get(list_due_wakeups))
+        .route("/api/v1/docs/{slug}/wakeups/due", post(list_due_wakeups))
         .route(
             "/api/v1/docs/{slug}/wakeups/{id}",
             patch(update_wakeup).delete(delete_wakeup),
@@ -569,11 +569,6 @@ pub(crate) struct WakeupRunsResponse {
 }
 
 #[derive(Deserialize, Default)]
-pub(crate) struct DueWakeupsQuery {
-    pub(crate) now: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
 pub(crate) struct ListWakeupRunsQuery {
     pub(crate) limit: Option<usize>,
 }
@@ -581,20 +576,17 @@ pub(crate) struct ListWakeupRunsQuery {
 #[derive(Deserialize)]
 pub(crate) struct ClaimWakeupRunRequest {
     pub(crate) lease_seconds: i64,
-    pub(crate) now: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
 pub(crate) struct CompleteWakeupRunRequest {
     pub(crate) next_run_at: Option<String>,
-    pub(crate) now: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub(crate) struct FailWakeupRunRequest {
     pub(crate) error: String,
     pub(crate) retry_at: Option<String>,
-    pub(crate) now: Option<String>,
 }
 
 async fn list_wakeups(
@@ -608,11 +600,10 @@ async fn list_wakeups(
 
 async fn list_due_wakeups(
     Extension(auth): Extension<AuthContext>,
-    Query(query): Query<DueWakeupsQuery>,
 ) -> Result<Json<WakeupsResponse>, ApiError> {
-    auth.require(ApiKeyScope::Read)?;
+    auth.require(ApiKeyScope::Write)?;
     let doc = auth.doc;
-    let wakeups = run_blocking(move || Ok(doc.list_due_wakeups(query.now.as_deref())?)).await?;
+    let wakeups = run_blocking(move || Ok(doc.list_due_wakeups(None)?)).await?;
     Ok(Json(WakeupsResponse { wakeups }))
 }
 
@@ -679,10 +670,9 @@ async fn claim_wakeup_run(
 ) -> Result<(StatusCode, Json<WakeupRun>), ApiError> {
     auth.require(ApiKeyScope::Write)?;
     let doc = auth.doc;
-    let run = run_blocking(move || {
-        Ok(doc.claim_wakeup_run(&params.id, req.lease_seconds, req.now.as_deref())?)
-    })
-    .await?;
+    let run =
+        run_blocking(move || Ok(doc.claim_wakeup_run(&params.id, req.lease_seconds, None)?))
+            .await?;
     Ok((StatusCode::CREATED, Json(run)))
 }
 
@@ -694,11 +684,7 @@ async fn complete_wakeup_run(
     auth.require(ApiKeyScope::Write)?;
     let doc = auth.doc;
     let run = run_blocking(move || {
-        Ok(doc.complete_wakeup_run(
-            &params.run_id,
-            req.next_run_at.as_deref(),
-            req.now.as_deref(),
-        )?)
+        Ok(doc.complete_wakeup_run(&params.run_id, req.next_run_at.as_deref(), None)?)
     })
     .await?;
     Ok(Json(run))
@@ -712,12 +698,7 @@ async fn fail_wakeup_run(
     auth.require(ApiKeyScope::Write)?;
     let doc = auth.doc;
     let run = run_blocking(move || {
-        Ok(doc.fail_wakeup_run(
-            &params.run_id,
-            &req.error,
-            req.retry_at.as_deref(),
-            req.now.as_deref(),
-        )?)
+        Ok(doc.fail_wakeup_run(&params.run_id, &req.error, req.retry_at.as_deref(), None)?)
     })
     .await?;
     Ok(Json(run))

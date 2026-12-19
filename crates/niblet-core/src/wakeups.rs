@@ -10,6 +10,7 @@ use crate::now_rfc3339;
 pub const DEFAULT_MAX_RETRIES: i64 = 3;
 pub const DEFAULT_WAKEUP_RUNS_LIMIT: usize = 50;
 pub const MAX_WAKEUP_RUNS_LIMIT: usize = 500;
+pub const MAX_LEASE_SECONDS: i64 = 86_400 * 30;
 
 const LEASE_EXPIRED_ERROR: &str = "lease expired before completion";
 
@@ -345,8 +346,20 @@ pub(crate) fn update_wakeup(
     id: &str,
     patch: UpdateWakeup,
 ) -> Result<Wakeup> {
+    let (now_dt, now_str) = resolve_now(None)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut current = get_wakeup(&tx, id)?;
+
+    let lease_active = current
+        .lease_until
+        .as_deref()
+        .is_some_and(|lease| is_after(lease, now_dt, &now_str));
+    if lease_active && (patch.next_run_at.is_some() || patch.schedule_kind.is_some()) {
+        return Err(Error::Conflict(format!(
+            "cannot modify next_run_at or schedule_kind while wakeup '{}' has an active lease",
+            current.name
+        )));
+    }
 
     if let Some(name) = patch.name {
         let trimmed = name.trim().to_string();
@@ -405,7 +418,7 @@ pub(crate) fn update_wakeup(
         current.metadata = metadata;
     }
 
-    current.updated_at = now_rfc3339();
+    current.updated_at = now_str;
     let metadata_json = serde_json::to_string(&current.metadata)?;
     let enabled_int: i64 = if current.enabled { 1 } else { 0 };
 
@@ -568,13 +581,17 @@ pub(crate) fn claim_wakeup_run(
     lease_seconds: i64,
     now: Option<&str>,
 ) -> Result<WakeupRun> {
-    if lease_seconds <= 0 {
-        return Err(Error::InvalidInput("lease_seconds must be > 0".to_string()));
+    if lease_seconds <= 0 || lease_seconds > MAX_LEASE_SECONDS {
+        return Err(Error::InvalidInput(format!(
+            "lease_seconds must be between 1 and {MAX_LEASE_SECONDS}"
+        )));
     }
 
     let (now_dt, now_str) = resolve_now(now)?;
+    let lease_duration = Duration::try_seconds(lease_seconds)
+        .ok_or_else(|| Error::InvalidInput("lease_seconds is out of range".to_string()))?;
     let lease_until_dt = now_dt
-        .checked_add_signed(Duration::seconds(lease_seconds))
+        .checked_add_signed(lease_duration)
         .ok_or_else(|| Error::InvalidInput("lease_seconds is out of range".to_string()))?;
     let lease_until_str = format_utc_rfc3339(lease_until_dt);
 
@@ -593,6 +610,27 @@ pub(crate) fn claim_wakeup_run(
             "wakeup '{}' is already leased until {lease}",
             wakeup.name
         )));
+    }
+    if wakeup.consecutive_failures > wakeup.max_retries {
+        return Err(Error::Conflict(format!(
+            "wakeup '{}' has exhausted its retry budget ({}/{})",
+            wakeup.name, wakeup.consecutive_failures, wakeup.max_retries
+        )));
+    }
+    match wakeup.next_run_at.as_deref() {
+        Some(next_run_at) if is_at_or_before(next_run_at, now_dt, &now_str) => {}
+        Some(next_run_at) => {
+            return Err(Error::Conflict(format!(
+                "wakeup '{}' is not due until {next_run_at}",
+                wakeup.name
+            )));
+        }
+        None => {
+            return Err(Error::Conflict(format!(
+                "wakeup '{}' has no scheduled next_run_at",
+                wakeup.name
+            )));
+        }
     }
 
     let run = WakeupRun {
@@ -652,6 +690,13 @@ pub(crate) fn complete_wakeup_run(
             run.id,
             run.status.as_str()
         )));
+    }
+
+    let wakeup = get_wakeup(&tx, &run.wakeup_id)?;
+    if wakeup.schedule_kind == ScheduleKind::Cron && normalized_next.is_none() {
+        return Err(Error::InvalidInput(
+            "next_run_at is required when completing a cron wakeup".to_string(),
+        ));
     }
 
     run.status = WakeupRunStatus::Succeeded;

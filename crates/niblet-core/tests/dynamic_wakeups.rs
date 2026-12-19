@@ -1,8 +1,8 @@
 use std::fs;
 
 use niblet_core::{
-    CURRENT_SCHEMA_VERSION, DB_FILE, DEFAULT_MAX_RETRIES, Error, NewWakeup, ScheduleKind, Store,
-    UpdateWakeup, WakeupRunStatus,
+    CURRENT_SCHEMA_VERSION, DB_FILE, DEFAULT_MAX_RETRIES, Error, MAX_LEASE_SECONDS, NewWakeup,
+    ScheduleKind, Store, UpdateWakeup, WakeupRunStatus,
 };
 use rusqlite::Connection;
 use serde_json::json;
@@ -583,4 +583,305 @@ fn claim_disabled_and_missing_wakeup_errors() {
         doc.fail_wakeup_run("nonexistent", "err", None, None),
         Err(Error::NotFound)
     ));
+}
+
+#[test]
+fn claim_enforces_due_time_retry_budget_and_prevents_runner_race() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let doc = store.create_doc("gates", "Gates", "").unwrap();
+
+    let unscheduled = doc
+        .create_wakeup(NewWakeup {
+            name: "unscheduled".to_string(),
+            schedule_kind: ScheduleKind::Dynamic,
+            schedule: None,
+            directive_text: "Wait for trigger".to_string(),
+            enabled: true,
+            next_run_at: None,
+            max_retries: Some(1),
+            metadata: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        doc.claim_wakeup_run(&unscheduled.id, 60, Some("2026-12-20T10:00:00Z")),
+        Err(Error::Conflict(_))
+    ));
+
+    let future = doc
+        .create_wakeup(NewWakeup {
+            name: "future-wakeup".to_string(),
+            schedule_kind: ScheduleKind::Dynamic,
+            schedule: None,
+            directive_text: "Run at 10:00".to_string(),
+            enabled: true,
+            next_run_at: Some("2026-12-20T10:00:00Z".to_string()),
+            max_retries: Some(1),
+            metadata: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        doc.claim_wakeup_run(&future.id, 60, Some("2026-12-20T09:59:59.999Z")),
+        Err(Error::Conflict(_))
+    ));
+
+    let due = doc.list_due_wakeups(Some("2026-12-20T10:00:00Z")).unwrap();
+    assert_eq!(due.len(), 1);
+    let candidate_id = due[0].id.clone();
+
+    let runner_a = doc
+        .claim_wakeup_run(&candidate_id, 60, Some("2026-12-20T10:00:01Z"))
+        .unwrap();
+    let _ = doc
+        .complete_wakeup_run(
+            &runner_a.id,
+            Some("2026-12-20T11:00:00Z"),
+            Some("2026-12-20T10:00:05Z"),
+        )
+        .unwrap();
+
+    assert!(matches!(
+        doc.claim_wakeup_run(&candidate_id, 60, Some("2026-12-20T10:00:06Z")),
+        Err(Error::Conflict(_))
+    ));
+
+    let retry_budget = doc
+        .create_wakeup(NewWakeup {
+            name: "retry-budget".to_string(),
+            schedule_kind: ScheduleKind::Dynamic,
+            schedule: None,
+            directive_text: "Limited retries".to_string(),
+            enabled: true,
+            next_run_at: Some("2026-12-20T10:00:00Z".to_string()),
+            max_retries: Some(0),
+            metadata: None,
+        })
+        .unwrap();
+    let r = doc
+        .claim_wakeup_run(&retry_budget.id, 30, Some("2026-12-20T10:00:00Z"))
+        .unwrap();
+    assert_eq!(r.attempt, 1);
+
+    assert!(
+        doc.list_due_wakeups(Some("2026-12-20T10:00:31Z"))
+            .unwrap()
+            .is_empty()
+    );
+    let after_reap = doc.get_wakeup(&retry_budget.id).unwrap();
+    assert_eq!(after_reap.consecutive_failures, 1);
+    assert!(after_reap.next_run_at.is_some());
+    assert!(matches!(
+        doc.claim_wakeup_run(&retry_budget.id, 60, Some("2026-12-20T10:01:00Z")),
+        Err(Error::Conflict(_))
+    ));
+}
+
+#[test]
+fn complete_cron_wakeup_requires_next_run_at_while_dynamic_may_pause() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let doc = store
+        .create_doc("cron-complete", "Cron Complete", "")
+        .unwrap();
+
+    let cron_w = doc
+        .create_wakeup(NewWakeup {
+            name: "daily".to_string(),
+            schedule_kind: ScheduleKind::Cron,
+            schedule: Some("0 9 * * *".to_string()),
+            directive_text: "Daily digest".to_string(),
+            enabled: true,
+            next_run_at: Some("2026-12-20T09:00:00Z".to_string()),
+            max_retries: None,
+            metadata: None,
+        })
+        .unwrap();
+    let cron_run = doc
+        .claim_wakeup_run(&cron_w.id, 60, Some("2026-12-20T09:00:05Z"))
+        .unwrap();
+
+    assert!(matches!(
+        doc.complete_wakeup_run(&cron_run.id, None, Some("2026-12-20T09:00:10Z")),
+        Err(Error::InvalidInput(_))
+    ));
+
+    let still_running = doc.list_wakeup_runs(&cron_w.id, None).unwrap();
+    assert_eq!(still_running[0].status, WakeupRunStatus::Running);
+
+    let completed_cron = doc
+        .complete_wakeup_run(
+            &cron_run.id,
+            Some("2026-12-21T09:00:00Z"),
+            Some("2026-12-20T09:00:15Z"),
+        )
+        .unwrap();
+    assert_eq!(completed_cron.status, WakeupRunStatus::Succeeded);
+    assert_eq!(
+        completed_cron.next_run_at_set.as_deref(),
+        Some("2026-12-21T09:00:00.000Z")
+    );
+
+    let dyn_w = doc
+        .create_wakeup(NewWakeup {
+            name: "one-shot".to_string(),
+            schedule_kind: ScheduleKind::Dynamic,
+            schedule: None,
+            directive_text: "Run once then pause".to_string(),
+            enabled: true,
+            next_run_at: Some("2026-12-20T09:00:00Z".to_string()),
+            max_retries: None,
+            metadata: None,
+        })
+        .unwrap();
+    let dyn_run = doc
+        .claim_wakeup_run(&dyn_w.id, 60, Some("2026-12-20T09:00:05Z"))
+        .unwrap();
+    let completed_dyn = doc
+        .complete_wakeup_run(&dyn_run.id, None, Some("2026-12-20T09:00:10Z"))
+        .unwrap();
+    assert_eq!(completed_dyn.status, WakeupRunStatus::Succeeded);
+    assert_eq!(completed_dyn.next_run_at_set, None);
+    assert_eq!(doc.get_wakeup(&dyn_w.id).unwrap().next_run_at, None);
+}
+
+#[test]
+fn claim_rejects_oversized_and_non_positive_lease_seconds() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let doc = store
+        .create_doc("lease-bounds", "Lease Bounds", "")
+        .unwrap();
+
+    let w = doc
+        .create_wakeup(NewWakeup {
+            name: "bounded".to_string(),
+            schedule_kind: ScheduleKind::Dynamic,
+            schedule: None,
+            directive_text: "Check".to_string(),
+            enabled: true,
+            next_run_at: Some("2026-12-20T09:00:00Z".to_string()),
+            max_retries: None,
+            metadata: None,
+        })
+        .unwrap();
+
+    for bad in [i64::MIN, -1, 0, MAX_LEASE_SECONDS + 1, i64::MAX] {
+        assert!(
+            matches!(
+                doc.claim_wakeup_run(&w.id, bad, Some("2026-12-20T09:00:00Z")),
+                Err(Error::InvalidInput(_))
+            ),
+            "expected InvalidInput for lease_seconds={bad}"
+        );
+    }
+
+    let ok_run = doc
+        .claim_wakeup_run(&w.id, MAX_LEASE_SECONDS, Some("2026-12-20T09:00:00Z"))
+        .unwrap();
+    assert_eq!(ok_run.status, WakeupRunStatus::Running);
+}
+
+#[test]
+fn update_wakeup_rejects_schedule_mutations_during_active_lease() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let doc = store
+        .create_doc("lease-update", "Lease Update", "")
+        .unwrap();
+
+    let w = doc
+        .create_wakeup(NewWakeup {
+            name: "active-lease".to_string(),
+            schedule_kind: ScheduleKind::Dynamic,
+            schedule: None,
+            directive_text: "Original".to_string(),
+            enabled: true,
+            next_run_at: Some("2020-01-01T00:00:00Z".to_string()),
+            max_retries: None,
+            metadata: None,
+        })
+        .unwrap();
+
+    let run = doc.claim_wakeup_run(&w.id, 300, None).unwrap();
+
+    assert!(matches!(
+        doc.update_wakeup(
+            &w.id,
+            UpdateWakeup {
+                next_run_at: Some(Some("2099-01-01T00:00:00Z".to_string())),
+                ..Default::default()
+            }
+        ),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        doc.update_wakeup(
+            &w.id,
+            UpdateWakeup {
+                next_run_at: Some(None),
+                ..Default::default()
+            }
+        ),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        doc.update_wakeup(
+            &w.id,
+            UpdateWakeup {
+                schedule_kind: Some(ScheduleKind::Cron),
+                schedule: Some(Some("0 9 * * *".to_string())),
+                ..Default::default()
+            }
+        ),
+        Err(Error::Conflict(_))
+    ));
+
+    let updated_directive = doc
+        .update_wakeup(
+            &w.id,
+            UpdateWakeup {
+                directive_text: Some("Updated while running".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated_directive.directive_text, "Updated while running");
+
+    let _ = doc
+        .complete_wakeup_run(&run.id, Some("2020-01-01T00:00:00Z"), None)
+        .unwrap();
+
+    let updated_after_complete = doc
+        .update_wakeup(
+            &w.id,
+            UpdateWakeup {
+                next_run_at: Some(Some("2020-01-01T00:00:00Z".to_string())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        updated_after_complete.next_run_at.as_deref(),
+        Some("2020-01-01T00:00:00.000Z")
+    );
+
+    let _expired_run = doc
+        .claim_wakeup_run(&w.id, 60, Some("2020-01-01T00:00:00Z"))
+        .unwrap();
+    let updated_after_expiry = doc
+        .update_wakeup(
+            &w.id,
+            UpdateWakeup {
+                schedule_kind: Some(ScheduleKind::Cron),
+                schedule: Some(Some("0 9 * * *".to_string())),
+                next_run_at: Some(Some("2099-01-01T09:00:00Z".to_string())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(updated_after_expiry.schedule_kind, ScheduleKind::Cron);
+    assert_eq!(
+        updated_after_expiry.next_run_at.as_deref(),
+        Some("2099-01-01T09:00:00.000Z")
+    );
 }

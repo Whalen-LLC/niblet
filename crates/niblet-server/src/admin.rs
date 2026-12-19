@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::api::{
-    ApiError, ClaimWakeupRunRequest, CompleteWakeupRunRequest, DueWakeupsQuery, EventsResponse,
+    ApiError, ClaimWakeupRunRequest, CompleteWakeupRunRequest, EventsResponse,
     FailWakeupRunRequest, FileContentResponse, FilesResponse, KeysResponse, ListEventsParams,
     ListWakeupRunsQuery, MintKeyRequest, QueryRowsParams, RowsResponse, SqlRequest, TablesResponse,
     WakeupRunsResponse, WakeupsResponse, WriteFileRequest, WriteFileResponse, extract_bearer_token,
@@ -166,7 +166,7 @@ pub(crate) fn admin_routes(store: Arc<Store>, auth: AdminAuthConfig) -> Router {
         )
         .route(
             "/api/v1/admin/docs/{slug}/wakeups/due",
-            get(list_due_wakeups),
+            post(list_due_wakeups),
         )
         .route(
             "/api/v1/admin/docs/{slug}/wakeups/{id}",
@@ -469,12 +469,11 @@ async fn list_wakeups(
 async fn list_due_wakeups(
     State(state): State<AdminState>,
     Path(slug): Path<String>,
-    Query(query): Query<DueWakeupsQuery>,
 ) -> Result<Json<WakeupsResponse>, ApiError> {
     let store = Arc::clone(&state.store);
     let wakeups = run_blocking(move || {
         let doc = store.open_cached(&slug)?;
-        Ok(doc.list_due_wakeups(query.now.as_deref())?)
+        Ok(doc.list_due_wakeups(None)?)
     })
     .await?;
     Ok(Json(WakeupsResponse { wakeups }))
@@ -556,7 +555,7 @@ async fn claim_wakeup_run(
     let store = Arc::clone(&state.store);
     let run = run_blocking(move || {
         let doc = store.open_cached(&params.slug)?;
-        Ok(doc.claim_wakeup_run(&params.id, req.lease_seconds, req.now.as_deref())?)
+        Ok(doc.claim_wakeup_run(&params.id, req.lease_seconds, None)?)
     })
     .await?;
     Ok((StatusCode::CREATED, Json(run)))
@@ -570,11 +569,7 @@ async fn complete_wakeup_run(
     let store = Arc::clone(&state.store);
     let run = run_blocking(move || {
         let doc = store.open_cached(&params.slug)?;
-        Ok(doc.complete_wakeup_run(
-            &params.run_id,
-            req.next_run_at.as_deref(),
-            req.now.as_deref(),
-        )?)
+        Ok(doc.complete_wakeup_run(&params.run_id, req.next_run_at.as_deref(), None)?)
     })
     .await?;
     Ok(Json(run))
@@ -588,12 +583,7 @@ async fn fail_wakeup_run(
     let store = Arc::clone(&state.store);
     let run = run_blocking(move || {
         let doc = store.open_cached(&params.slug)?;
-        Ok(doc.fail_wakeup_run(
-            &params.run_id,
-            &req.error,
-            req.retry_at.as_deref(),
-            req.now.as_deref(),
-        )?)
+        Ok(doc.fail_wakeup_run(&params.run_id, &req.error, req.retry_at.as_deref(), None)?)
     })
     .await?;
     Ok(Json(run))
